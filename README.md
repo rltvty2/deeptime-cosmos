@@ -1,6 +1,6 @@
 # Ourverse
 
-A SpaceEngine-style universe simulator with a time axis. Fly from the surface of Earth out to
+A real-time universe simulator with a time axis. Fly from the surface of Earth out to
 the cosmic web, and travel anywhere in time from the Planck epoch (10⁻⁴³ s) to the dark era
 (10¹⁰⁰ years).
 
@@ -78,7 +78,7 @@ integrated or software graphics, use e.g. `--stars 120000 --galaxies 30000 --dep
 * Milky Way: an analytic model (exponential thin and thick disc, 4 logarithmic arms, bar,
   bulge, halo, dust). It places 2 million galaxy-wide stars and is raymarched on the GPU for the
   unresolved glow and dust lanes. Around the camera, stars are generated in sectors by brightness
-  band (SpaceEngine-style), so you can fly to any of them.
+  band, streamed in as you fly, so you can visit any of them.
 * Planetary systems for every star without known planets, including moons, rings and belts.
 * ~300,000 galaxies in a cosmic web out to ~650 Mly, from a domain-warped Voronoi model: voids
   ~120 Mly across, bounded by thin walls that meet in clumpy, curved filaments and clusters of

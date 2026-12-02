@@ -98,7 +98,7 @@ struct Options {
     std::string dataDir;
 };
 
-// Procedural star sectors around the camera (SpaceEngine-style brightness bands)
+// Procedural star sectors around the camera, generated per brightness band
 class SectorManager {
 public:
     struct BandDef { double mlo, mhi, density, hz, contrast, radius; };
