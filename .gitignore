@@ -1,0 +1,4 @@
+build/
+*.ppm
+data/hygdata_*.csv
+.~lock*

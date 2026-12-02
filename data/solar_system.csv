@@ -1,0 +1,36 @@
+# Solar System. Planets: JPL approximate Keplerian elements at J2000 (Standish), referred to the
+# J2000 ecliptic. Moons: semi-major axis in km, inclination to the parent's equator (frame=eq)
+# or to the ecliptic (frame=ecl); blank angles are filled procedurally.
+# Physical data from NASA fact sheets. Colours are the procedural surface palette.
+name,parent,a,unit,e,incl,node,lonperi,meanlon,period_d,radius_km,mass_me,type,pole_ra,pole_dec,rot_h,ring_in_km,ring_out_km,frame,col1,col2,col3,atm
+Mercury,Sun,0.38709927,AU,0.20563593,7.00497902,48.33076593,77.45779628,252.25032350,,2439.7,0.0553,rocky,281.01,61.42,1407.6,,,ecl,#8c8680,#5e5a56,#b5afa8,
+Venus,Sun,0.72333566,AU,0.00677672,3.39467605,76.67984255,131.60246718,181.97909950,,6051.8,0.815,venus,272.76,67.16,-5832.5,,,ecl,#e8d8a8,#c9b27c,#f5ecd0,#e8c890
+Earth,Sun,1.00000261,AU,0.01671123,-0.00001531,0.0,102.93768193,100.46457166,,6371.0,1.0,terran,0,90,23.934,,,ecl,#1d4f8f,#3d6b2f,#c2b280,#5a9cff
+Mars,Sun,1.52371034,AU,0.09339410,1.84969142,49.55953891,-23.94362959,-4.55343205,,3389.5,0.107,desert,317.68,52.89,24.623,,,ecl,#b5562f,#8a3d22,#d9a066,#d09060
+Ceres,Sun,2.7675,AU,0.0758,10.59,80.3,153.9,,,469.7,0.000157,rocky,291.4,66.8,9.07,,,ecl,#7a7570,#55524e,#a09a94,
+Jupiter,Sun,5.20288700,AU,0.04838624,1.30439695,100.47390909,14.72847983,34.39644051,,69911,317.8,gas,268.06,64.50,9.925,,,ecl,#c9a27a,#8f6a4a,#efe3cc,#d8c0a0
+Saturn,Sun,9.53667594,AU,0.05386179,2.48599187,113.66242448,92.59887831,49.95424423,,58232,95.2,gas,40.59,83.54,10.656,74500,136800,ecl,#e3cf9a,#b89c63,#f3ead0,#e8d8a8
+Uranus,Sun,19.18916464,AU,0.04725744,0.77263783,74.01692503,170.95427630,313.23810451,,25362,14.5,icegiant,257.31,-15.18,-17.24,41800,51200,ecl,#a6dbe0,#8cc6cf,#c8eef0,#b8f0f0
+Neptune,Sun,30.06992276,AU,0.00859048,1.77004347,131.78422574,44.96476227,-55.12002969,,24622,17.1,icegiant,299.36,43.46,16.11,,,ecl,#3f6fd8,#2a4fa8,#7aa0f0,#6090ff
+Pluto,Sun,39.48211675,AU,0.24882730,17.14001206,110.30393684,224.06891629,238.92903833,,1188.3,0.0022,ice,132.99,-6.16,-153.3,,,ecl,#d8c4a8,#9c7f62,#f0e6d8,
+Moon,Earth,384400,km,0.0549,5.145,125.08,83.35,218.32,27.3217,1737.4,0.0123,rocky,,,655.7,,,ecl,#9a9a96,#6c6c6a,#c8c8c4,
+Phobos,Mars,9376,km,0.0151,1.08,,,,0.31891,11.3,,rocky,,,7.65,,,eq,#6e625a,#4e443e,#8a7d70,
+Deimos,Mars,23463,km,0.0003,1.79,,,,1.263,6.2,,rocky,,,30.3,,,eq,#8a7d70,#6e625a,#a09080,
+Io,Jupiter,421700,km,0.0041,0.05,,,,1.769,1821.6,0.015,desert,,,42.5,,,eq,#e8d25a,#c8782a,#f3eeb0,
+Europa,Jupiter,671034,km,0.009,0.47,,,,3.551,1560.8,0.008,ice,,,85.2,,,eq,#d8cbb0,#9c7650,#f2ece0,
+Ganymede,Jupiter,1070412,km,0.0013,0.2,,,,7.155,2634.1,0.025,rocky,,,171.7,,,eq,#8c8174,#5e554c,#c9c2b8,
+Callisto,Jupiter,1882709,km,0.0074,0.192,,,,16.689,2410.3,0.018,rocky,,,400.5,,,eq,#5e564e,#3c3630,#8f877e,
+Mimas,Saturn,185539,km,0.0196,1.574,,,,0.942,198.2,,ice,,,22.6,,,eq,#c8c8c8,#a0a0a0,#e0e0e0,
+Enceladus,Saturn,237948,km,0.0047,0.009,,,,1.370,252.1,,ice,,,32.9,,,eq,#f4f8fc,#d0dce8,#ffffff,
+Tethys,Saturn,294619,km,0.0001,1.12,,,,1.888,531.1,,ice,,,45.3,,,eq,#e0e0dc,#b8b8b4,#f0f0ec,
+Dione,Saturn,377396,km,0.0022,0.019,,,,2.737,561.4,,ice,,,65.7,,,eq,#d0d0cc,#a8a8a4,#e8e8e4,
+Rhea,Saturn,527108,km,0.0013,0.345,,,,4.518,763.8,,ice,,,108.4,,,eq,#c8c6c0,#9c9a94,#e0deda,
+Titan,Saturn,1221870,km,0.0288,0.348,,,,15.945,2574.7,0.0225,hazy,,,382.7,,,eq,#d8a050,#b07830,#e8c070,#e0a040
+Iapetus,Saturn,3560820,km,0.0283,15.47,,,,79.32,734.5,,rocky,,,1903.7,,,eq,#2e2a26,#e0dcd0,#8a8278,
+Miranda,Uranus,129390,km,0.0013,4.34,,,,1.413,235.8,,ice,,,33.9,,,eq,#b8b8b8,#909090,#d0d0d0,
+Ariel,Uranus,191020,km,0.0012,0.26,,,,2.520,578.9,,ice,,,60.5,,,eq,#c0c0c0,#989898,#d8d8d8,
+Umbriel,Uranus,266000,km,0.0039,0.128,,,,4.144,584.7,,rocky,,,99.5,,,eq,#5a5a5a,#404040,#787878,
+Titania,Uranus,435910,km,0.0011,0.34,,,,8.706,788.4,,ice,,,208.9,,,eq,#b0aaa4,#8a8480,#c8c4c0,
+Oberon,Uranus,583520,km,0.0014,0.058,,,,13.463,761.4,,ice,,,323.1,,,eq,#a09890,#787068,#beb6ae,
+Triton,Neptune,354759,km,0.000016,156.885,,,,5.877,1353.4,0.0036,ice,,,141.0,,,eq,#e0d0d0,#c09090,#f0e8e8,
+Charon,Pluto,19591,km,0.0002,0.08,,,,6.387,606.0,,ice,,,153.3,,,eq,#a8a098,#807870,#c0b8b0,
