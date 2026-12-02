@@ -80,6 +80,7 @@ private:
     int msaaReq_ = 4;
     bool fxaaReq_ = false, vsync_ = true;
     double zoomGoal_ = 1.0;   // --zoom: scale the --goto viewing distance (testing)
+    bool sunward_ = false;    // --sunward: view the --goto target from its star's side (testing)
     double startTime_ = 0;
     dvec3 startPos_{0};
     bool hasStartPos_ = false;

@@ -31,6 +31,7 @@ struct Body {
     double ringIn = 0, ringOut = 0;   // pc
     uint32_t seed = 0;
     bool real = false;
+    bool lunarTheory = false;     // the Moon: perturbed position from a lunar series, not Kepler
 };
 
 struct StarDesc {

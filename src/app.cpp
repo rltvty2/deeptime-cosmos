@@ -63,6 +63,7 @@ bool App::init(int argc, char** argv) {
         else if (a == "--keys") startKeys_ = next();
         else if (a == "--look") lookName_ = next();
         else if (a == "--zoom") zoomGoal_ = std::atof(next().c_str());
+        else if (a == "--sunward") sunward_ = true;
         else if (a == "--pos-mly") { std::string v = next(); std::sscanf(v.c_str(), "%lf,%lf,%lf", &startPos_.x, &startPos_.y, &startPos_.z); hasStartPos_ = true; }
         else if (a == "--time") startTime_ = std::atof(next().c_str()), hasStartTime_ = true;
         else if (a == "--hidden") hidden_ = true;
@@ -82,7 +83,7 @@ bool App::init(int argc, char** argv) {
                          "         [--goto NAME] [--look NAME] [--time YEARS_FROM_NOW] [--keys KEYS]\n"
                          "         [--shot FILE.ppm] [--frames N] [--hidden] [--msaa 1|2|4|8] [--fxaa] [--no-aa]\n"
                          "         [--depth X] [--bloom STRENGTH] [--no-bloom] [--no-autoexp] [--no-vsync]\n"
-                         "         [--glare round|cross|jwst|lens|eye|airy]\n";
+                         "         [--glare round|cross|jwst|lens|eye|airy] [--zoom F] [--sunward]\n";
             return false;
         }
     }
@@ -125,6 +126,7 @@ bool App::init(int argc, char** argv) {
     ObjRef earth = u_.findByName("Earth");
     select(earth);
     toast("Welcome to Ourverse - press F1 for controls");
+    if (hasStartTime_) u_.setTimeCosmic(u_.tJ2000 + startTime_);   // before any camera placement
     for (char c : startKeys_) {
         SDL_Keysym k{}; k.sym = (SDL_Keycode)c;
         if (c == 'P') { paused_ = true; continue; }
@@ -132,10 +134,21 @@ bool App::init(int argc, char** argv) {
     }
     if (!gotoName_.empty()) {
         ObjRef r = u_.findByName(gotoName_);
-        if (r.valid()) { select(r); gotoObject(r); cam_.flightDur = 0.05; }
+        if (r.valid()) {
+            select(r);
+            if (sunward_ && r.kind == ObjRef::Body) {
+                // start on the line from the body towards its star, so the lit side faces us
+                setAnchor(r);
+                System* s = u_.system(r.sys);
+                dvec3 toStar = glm::normalize(u_.starWorld(s->star) - u_.objectWorld(r));
+                dvec3 side = glm::normalize(glm::cross(toStar, dvec3(0, 0, 1)));
+                cam_.offset = glm::normalize(toStar + 0.25 * side) * glm::length(cam_.offset);
+                cam_.orient = lookRotation(-cam_.offset, dvec3(0, 0, 1));
+            }
+            gotoObject(r); cam_.flightDur = 0.05;
+        }
         else std::cerr << "--goto: nothing named " << gotoName_ << "\n";
     }
-    if (hasStartTime_) u_.setTimeCosmic(u_.tJ2000 + startTime_);
     if (hasStartPos_) {
         cam_.anchor = {};
         cam_.offset = startPos_ * 1e6 * U::LY;

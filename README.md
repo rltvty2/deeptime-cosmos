@@ -31,6 +31,7 @@ Options:
 | `--bloom S`, `--no-bloom`, `--no-autoexp` | bloom strength (default 0.04), or turn bloom / automatic exposure off |
 | `--no-vsync` | do not cap the frame rate at the monitor refresh (benchmarking) |
 | `--glare STYLE` | star glare: `round` (default), `cross`, `jwst`, `lens`, `eye`, `airy` |
+| `--zoom F`, `--sunward` | with `--goto`: scale the viewing distance / view the body from its star's side (testing) |
 
 The defaults target a dedicated GPU (tested on an RTX 4060: ~300 fps at 1080p with 8x MSAA). On
 integrated or software graphics, use e.g. `--stars 120000 --galaxies 30000 --depth 1.0`.
@@ -84,7 +85,8 @@ integrated or software graphics, use e.g. `--stars 120000 --galaxies 30000 --dep
   ~120 Mly across, bounded by thin walls that meet in clumpy, curved filaments and clusters of
   varying richness, including a Virgo cluster around M87. Ellipticals favour clusters. When
   rewinding, galaxy points are dimmed by a(t)² so the contracting web stays readable.
-* Planet surfaces are shader-generated; the palettes of Solar System bodies are hand-picked.
+* Exoplanet and procedural planet surfaces are shader-generated (continents, bands, ice, lava).
+  Solar System bodies use real surface maps (see below).
 
 ## The time dimension
 
@@ -134,6 +136,18 @@ glare, the Big Bang plasma or a sunlit planet filling the view are tamed while d
 keep their exposure. Stars are dimmed and reddened by interstellar dust along the line of
 sight (~0.8 mag/kpc in the plane near the Sun, much more towards the Galactic Centre).
 
+Planets close up: the Sun, Mercury, Venus (cloud tops), Earth, the Moon, Mars, Jupiter, Saturn
+(and its rings), Uranus and Neptune use real 2k surface maps (`data/textures`, CC BY 4.0, see
+`data/textures/CREDITS.md`). Earth has moving clouds, sun glint on the oceans and city lights on
+the night side (from about 1900), and it turns by the real Earth Rotation Angle, so the lit
+hemisphere matches the date and time; tidally locked moons keep one face to their planet.
+Atmospheres are rendered by single scattering (Rayleigh + Mie) through a shell around the
+planet: Earth's blue limb and haze, Mars' thin dusty air, Venus' and Titan's hazes, faint haze
+on the giants. Bodies cast eclipse shadows on each other with soft penumbras, Saturn's rings
+shadow the planet and the planet shadows the rings. The Moon follows the main terms of a lunar
+theory (Meeus ch. 47) rather than a plain ellipse, so real eclipses happen on the right day:
+the total eclipse of 12 August 2026 comes out total over Spain, within ~15 minutes.
+
 Stars are drawn with a telescope-like point-spread function: a fixed-width Gaussian core (smooth
 at sub-pixel level; bright cores saturate and look larger, as on photographs), faint Moffat
 wings that grow with brightness, and a selectable glare style on the brightest stars (F6). Planets
@@ -163,6 +177,9 @@ Ourverse is released under the [MIT License](LICENSE).
 
 Third-party material:
 
+* `data/textures/` holds planetary maps by **Solar System Scope** (based on NASA data), CC BY 4.0;
+  see `data/textures/CREDITS.md`.
+* `src/third_party/stb_image.h` (image loading) is by Sean Barrett, public domain / MIT.
 * `src/font_atlas.h` is a bitmap rendered from **DejaVu Sans Mono** (Bitstream Vera / DejaVu
   font licence, which permits redistribution of the fonts and derived works).
 * The catalogue values in `data/` are compiled from published astronomical measurements

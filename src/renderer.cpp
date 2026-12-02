@@ -30,6 +30,7 @@ bool Renderer::init(int w, int h) {
     sunSh_.id = compileProgram(sphereVS, C + starSurfaceFS, "star surface");
     ringSh_.id = compileProgram(ringVS, C + ringFS, "ring");
     lineSh_.id = compileProgram(lineVS, lineFS, "lines");
+    atmSh_.id = compileProgram(sphereVS, atmosphereFS, "atmosphere");
     toneMSSh_.id = compileProgram(fullscreenVS, tonemapCommon + tonemapMSFS, "tonemap msaa");
     downSh_.id = compileProgram(fullscreenVS, bloomDownFS, "bloom down");
     upSh_.id = compileProgram(fullscreenVS, bloomUpFS, "bloom up");
@@ -751,6 +752,76 @@ static dmat3 frameFromAxis(const dvec3& n) {
     return dmat3(x, glm::cross(n, x), n);
 }
 
+// Real surface maps exist for the Solar System's planets, the Moon and the Sun (data/textures).
+Renderer::BodyTextures Renderer::texturesFor(const Universe& u, const System& sys, const Body& b) {
+    BodyTextures t;
+    if (sys.star.catalogIdx != 0 || !b.real) return t;
+    const std::string dir = u.opt.dataDir + "/textures/";
+    std::string n = toLower(b.name);
+    if (n == "earth") {
+        t.day = tex_.get(dir + "earth_daymap.jpg", true);
+        t.night = tex_.get(dir + "earth_nightmap.jpg", true);
+        t.clouds = tex_.get(dir + "earth_clouds.jpg", false);
+    } else if (n == "venus") {
+        t.day = tex_.get(dir + "venus_atmosphere.jpg", true);   // what you see from space: clouds
+    } else if (n == "mercury" || n == "moon" || n == "mars" || n == "jupiter" || n == "saturn" || n == "uranus" || n == "neptune") {
+        t.day = tex_.get(dir + n + ".jpg", true);
+    }
+    if (n == "saturn") t.ring = tex_.get(dir + "saturn_ring_alpha.png", true);
+    return t;
+}
+
+// Orientation of a body's surface (columns: longitude 0, longitude 90 E, north pole).
+dmat3 Renderer::bodySpin(const Universe& u, const System& sys, int bi, const dvec3& bp) {
+    const Body& body = sys.bodies[bi];
+    auto frame = [](const dvec3& x0, const dvec3& n) {
+        dvec3 x = glm::normalize(x0 - n * glm::dot(x0, n));
+        return dmat3(x, glm::cross(n, x), n);
+    };
+    if (sys.star.catalogIdx == 0 && body.real && body.name == "Earth") {
+        // Earth Rotation Angle: the real day/night pattern for the current date and time
+        double D = u.time.j2000 * 365.25;
+        double era = 2 * U::PI * (0.7790572732640 + 1.00273781191135448 * D);
+        era = std::fmod(era, 2 * U::PI);
+        const dmat3& E2G = frames::equatorialToGalactic();
+        return frame(E2G * dvec3(std::cos(era), std::sin(era), 0), E2G * dvec3(0, 0, 1));
+    }
+    if (body.parent >= 0 && std::abs(std::abs(body.rotPeriod) - body.orbit.period) < 0.05 * body.orbit.period) {
+        // tidally locked: longitude 0 (centre of the map) faces the parent planet
+        dvec3 toParent = u.bodyWorld(sys, body.parent) - bp;
+        if (glm::length(toParent) > 0) return frame(glm::normalize(toParent), body.pole);
+    }
+    double turns = u.time.j2000 / body.rotPeriod;
+    double ang = 2 * U::PI * (turns - std::floor(turns));
+    dvec3 a = std::abs(body.pole.z) < 0.9 ? dvec3(0, 0, 1) : dvec3(1, 0, 0);
+    dvec3 x = glm::normalize(glm::cross(a, body.pole));
+    return dmat3(x, glm::cross(body.pole, x), body.pole) * frames::rotZ(ang);
+}
+
+// Atmosphere settings, as vertical optical depths (column) and scale height in planet radii.
+// Scale heights are exaggerated ~3x versus reality (keeping the column) so 16 samples suffice.
+struct AtmosphereParams { bool on = false; vec3 colR{0}; float colM = 0; vec3 mieCol{1}; float g = 0.76f, H = 0.0045f; };
+static AtmosphereParams atmosphereFor(const Body& b) {
+    AtmosphereParams a;
+    std::string n = toLower(b.name);
+    auto set = [&](vec3 colR, float colM, vec3 mie, float g, float H) { a.on = true; a.colR = colR; a.colM = colM; a.mieCol = mie; a.g = g; a.H = H; };
+    if (n == "earth" || (!b.real && (b.type == PlanetType::Terran || b.type == PlanetType::Ocean)))
+        set(vec3(0.047f, 0.108f, 0.266f), 0.04f, vec3(1.0f), 0.76f, 0.0045f);
+    else if (n == "mars" || (!b.real && b.type == PlanetType::Desert && b.hasAtm))
+        set(vec3(0.004f, 0.008f, 0.018f), 0.3f, vec3(0.95f, 0.62f, 0.4f), 0.65f, 0.006f);
+    else if (n == "venus" || b.type == PlanetType::Venus)
+        set(vec3(0.04f, 0.06f, 0.1f), 0.35f, vec3(1.0f, 0.93f, 0.75f), 0.35f, 0.01f);   // the map already shows the cloud deck
+    else if (n == "titan" || b.type == PlanetType::Hazy)
+        set(vec3(0.03f, 0.03f, 0.04f), 1.2f, vec3(1.0f, 0.6f, 0.25f), 0.25f, 0.03f);  // thick, fairly isotropic orange haze
+    else if (b.type == PlanetType::Gas)
+        set(vec3(0.03f, 0.05f, 0.1f), 0.06f, vec3(1.0f, 0.95f, 0.85f), 0.7f, 0.004f);
+    else if (b.type == PlanetType::IceGiant)
+        set(vec3(0.03f, 0.08f, 0.16f), 0.04f, vec3(0.85f, 0.95f, 1.0f), 0.7f, 0.004f);
+    else if (b.type == PlanetType::HotJupiter)
+        set(vec3(0.02f, 0.02f, 0.03f), 0.12f, vec3(0.9f, 0.55f, 0.4f), 0.7f, 0.005f);
+    return a;
+}
+
 void Renderer::drawSystems(Universe& u, const ViewInfo& v, const RenderSettings&, const std::vector<uint64_t>& active) {
     for (uint64_t key : active) {
         System* sys = u.system(key);
@@ -776,6 +847,12 @@ void Renderer::drawSystems(Universe& u, const ViewInfo& v, const RenderSettings&
                 sunSh_.set("uIntensity", inten);
                 sunSh_.set("uTime", realTime_);
                 sunSh_.set("uSeed", (float)(sys->star.seed % 100));
+                GLuint sunTex = sys->star.catalogIdx == 0 && st.phase == Phase::MainSequence
+                                    ? tex_.get(u.opt.dataDir + "/textures/sun.jpg", true) : 0;
+                sunSh_.set("uTexMode", sunTex ? 1 : 0);
+                sunSh_.set("uTex", 0);
+                glActiveTexture(GL_TEXTURE0);
+                glBindTexture(GL_TEXTURE_2D, sunTex);
                 glBindVertexArray(sphereVao_);
                 glDrawElements(GL_TRIANGLES, sphereCount_, GL_UNSIGNED_INT, nullptr);
             }
@@ -799,9 +876,47 @@ void Renderer::drawSystems(Universe& u, const ViewInfo& v, const RenderSettings&
             double dAU = glm::length(toStar) / U::AU;
             double flux = st.L / std::max(dAU * dAU, 1e-12);
             float li = (float)clampd(1.25 * std::pow(flux, 0.3), 0.0, 6.0);
-            double turns = u.time.j2000 / body.rotPeriod;
-            double ang = 2 * U::PI * (turns - std::floor(turns));
-            dmat3 spin = frameFromAxis(body.pole) * frames::rotZ(ang);
+            dmat3 spin = bodySpin(u, *sys, (int)b, bp);
+            // surface maps
+            BodyTextures bt = texturesFor(u, *sys, body);
+            planetSh_.set("uTexMode", bt.day ? 1 : 0);
+            planetSh_.set("uHasNight", bt.night ? 1.0f : 0.0f);
+            planetSh_.set("uHasClouds", bt.clouds ? 1.0f : 0.0f);
+            double year = 2000.0 + u.time.j2000;
+            planetSh_.set("uCityLights", (float)smoothstepd(1880.0, 1990.0, year));
+            planetSh_.set("uCloudShift", (float)std::fmod(u.time.j2000 * 0.8, 1.0));
+            planetSh_.set("uDayTex", 0); planetSh_.set("uNightTex", 1); planetSh_.set("uCloudTex", 2); planetSh_.set("uRingTex", 3);
+            GLuint tx[4] = {bt.day, bt.night, bt.clouds, bt.ring};
+            for (int k = 0; k < 4; ++k) { glActiveTexture(GL_TEXTURE0 + k); glBindTexture(GL_TEXTURE_2D, tx[k]); }
+            glActiveTexture(GL_TEXTURE0);
+            // eclipses: up to 4 bodies between this one and the star, nearest in angle first
+            double starR = std::max(st.R * U::RSUN, 1e-30);
+            dvec3 Ld = glm::normalize(toStar);
+            double sunAng = starR / glm::length(toStar);
+            std::vector<std::pair<double, vec4>> occ;
+            for (size_t o = 0; o < sys->bodies.size(); ++o) {
+                if (o == b || !u.bodyExists(*sys, (int)o)) continue;
+                dvec3 op = u.bodyWorld(*sys, (int)o);
+                dvec3 c = op - bp;
+                double t = glm::dot(c, Ld);
+                if (t <= 0) continue;
+                double miss = glm::length(c - Ld * t);
+                double reach = body.radius + sys->bodies[o].radius + t * sunAng;
+                if (miss > reach) continue;
+                occ.push_back({miss / reach, vec4(vec3(op - v.camWorld), (float)sys->bodies[o].radius)});
+            }
+            std::sort(occ.begin(), occ.end(), [](auto& x, auto& y) { return x.first < y.first; });
+            vec4 occArr[4];
+            int nOcc = (int)std::min<size_t>(4, occ.size());
+            for (int k = 0; k < nOcc; ++k) occArr[k] = occ[k].second;
+            planetSh_.set("uNumOcc", nOcc);
+            if (nOcc) glUniform4fv(planetSh_.loc("uOcc"), nOcc, &occArr[0][0]);
+            planetSh_.set("uSunAngR", (float)sunAng);
+            // the planet's own rings shadow its surface
+            planetSh_.set("uRingIn", (float)body.ringIn);
+            planetSh_.set("uRingOut", (float)body.ringOut);
+            planetSh_.set("uRingN", vec3(body.pole));
+            planetSh_.set("uRingHasTex", bt.ring ? 1 : 0);
             planetSh_.set("uCenter", vec3(rel));
             planetSh_.set("uRadius", (float)body.radius);
             planetSh_.set("uSpin", mat3(spin));
@@ -812,7 +927,7 @@ void Renderer::drawSystems(Universe& u, const ViewInfo& v, const RenderSettings&
             planetSh_.set("uCol1", body.col[1]);
             planetSh_.set("uCol2", body.col[2]);
             planetSh_.set("uAtm", body.atm);
-            planetSh_.set("uHasAtm", body.hasAtm ? 1.0f : 0.0f);
+            planetSh_.set("uHasAtm", (body.hasAtm && !atmosphereFor(body).on) ? 1.0f : 0.0f);
             planetSh_.set("uSeed", (float)(body.seed % 1000) / 1000.0f);
             planetSh_.set("uTeq", (float)u.bodyTeq(*sys, (int)b));
             glBindVertexArray(sphereVao_);
@@ -842,12 +957,46 @@ void Renderer::drawSystemOverlays(Universe& u, const ViewInfo& v, const RenderSe
             ringSh_.set("uAxisU", vec3(f[0])); ringSh_.set("uAxisV", vec3(f[1]));
             ringSh_.set("uInner", (float)(0.05 * U::AU)); ringSh_.set("uOuter", (float)outer);
             ringSh_.set("uMode", 1.0f);
+            ringSh_.set("uHasTex", 0);
             ringSh_.set("uSeed", (float)(sys->star.seed % 100));
             ringSh_.set("uLightCol", starCol * (float)clampd(std::pow(st.L, 0.2), 0.3, 3.0));
             glBindVertexArray(emptyVao_);
             glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         }
         double expansion = u.orbitExpansion(*sys);
+        // atmospheres: dst * transmittance + in-scattered light
+        for (size_t b = 0; b < sys->bodies.size(); ++b) {
+            const Body& body = sys->bodies[b];
+            AtmosphereParams ap = atmosphereFor(body);
+            if (!ap.on || !u.bodyExists(*sys, (int)b)) continue;
+            dvec3 bp = u.bodyWorld(*sys, (int)b);
+            dvec3 rel = bp - v.camWorld;
+            double dist = glm::length(rel);
+            if (body.radius / dist * v.focalPx < 2.0) continue;
+            float top = 1.0f + 7.0f * ap.H;
+            dvec3 toStar = sp - bp;
+            double dAU = glm::length(toStar) / U::AU;
+            float li = (float)clampd(1.25 * std::pow(st.L / std::max(dAU * dAU, 1e-12), 0.3), 0.0, 6.0);
+            atmSh_.use();
+            atmSh_.set("uViewProj", v.viewProj);
+            atmSh_.set("uCenter", vec3(rel));
+            atmSh_.set("uRadius", (float)(body.radius * top));          // shell mesh radius
+            atmSh_.set("uSpin", mat3(1.0f));
+            atmSh_.set("uTop", top);
+            atmSh_.set("uH", ap.H);
+            atmSh_.set("uBetaR", ap.colR / ap.H);
+            atmSh_.set("uBetaM", ap.colM / ap.H);
+            atmSh_.set("uMieCol", ap.mieCol);
+            atmSh_.set("uG", ap.g);
+            atmSh_.set("uLightDir", vec3(glm::normalize(toStar)));
+            atmSh_.set("uLightCol", starCol * li);
+            atmSh_.set("uInside", dist < body.radius * top ? 1.0f : 0.0f);
+            atmSh_.set("uPlanetR", (float)body.radius);
+            glBlendFunc(GL_ONE, GL_SRC_ALPHA);
+            glBindVertexArray(sphereVao_);
+            glDrawElements(GL_TRIANGLES, sphereCount_, GL_UNSIGNED_INT, nullptr);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        }
         for (size_t b = 0; b < sys->bodies.size(); ++b) {
             const Body& body = sys->bodies[b];
             if (!u.bodyExists(*sys, (int)b)) continue;
@@ -871,6 +1020,11 @@ void Renderer::drawSystemOverlays(Universe& u, const ViewInfo& v, const RenderSe
                 ringSh_.set("uColor", glm::mix(body.col[2], vec3(0.8f, 0.75f, 0.65f), 0.5f));
                 ringSh_.set("uMode", 0.0f);
                 ringSh_.set("uSeed", (float)(body.seed % 100));
+                GLuint ringTex = texturesFor(u, *sys, body).ring;
+                ringSh_.set("uHasTex", ringTex ? 1 : 0);
+                ringSh_.set("uTex", 0);
+                glActiveTexture(GL_TEXTURE0);
+                glBindTexture(GL_TEXTURE_2D, ringTex);
                 glBindVertexArray(emptyVao_);
                 glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
             }

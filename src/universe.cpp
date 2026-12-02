@@ -393,6 +393,7 @@ void Universe::loadSolarSystem(System& sys) {
         if (c.has(r, "period_d")) b.orbit.period = c.d(r, "period_d") / 365.25;
         else b.orbit.period = std::sqrt(std::pow(aKm, 3.0));
         if (!c.has(r, "pole_ra")) b.pole = b.orbit.basis[2];
+        b.lunarTheory = (b.name == "Moon");
         idx[b.name] = (int)sys.bodies.size();
         sys.bodies.push_back(b);
     }
@@ -563,7 +564,8 @@ bool Universe::bodyExists(const System& s, int b) const {
 
 dvec3 Universe::bodyWorld(const System& s, int b) const {
     const Body& body = s.bodies[b];
-    dvec3 rel = body.orbit.positionAt(time.j2000);
+    dvec3 rel = body.lunarTheory ? frames::eclipticToGalactic() * moonGeocentricEcliptic(time.j2000)
+                                 : body.orbit.positionAt(time.j2000);
     if (body.parent < 0) return starWorld(s.star) + rel * orbitExpansion(s);
     return bodyWorld(s, body.parent) + rel;
 }

@@ -1,6 +1,7 @@
 #pragma once
 #include "gl_util.h"
 #include "universe.h"
+#include "texture.h"
 
 struct ViewInfo {
     dvec3 camWorld{0};
@@ -56,7 +57,11 @@ public:
 private:
     Shader starSh_, galPtSh_, galQuadSh_, glowSh_, compSh_, bgSh_, toneSh_, planetSh_, sunSh_, ringSh_, lineSh_;
     Framebuffer hdr_, glow_, ldr_;
-    Shader toneMSSh_, fxaaSh_, downSh_, upSh_, lumSh_, adaptSh_;
+    Shader toneMSSh_, fxaaSh_, downSh_, upSh_, lumSh_, adaptSh_, atmSh_;
+    TextureCache tex_;
+    struct BodyTextures { GLuint day = 0, night = 0, clouds = 0, ring = 0; };
+    BodyTextures texturesFor(const Universe& u, const System& sys, const Body& b);
+    dmat3 bodySpin(const Universe& u, const System& sys, int b, const dvec3& bodyPos);
     Framebuffer resolved_;                 // single-sample copy of the MSAA scene
     std::vector<Framebuffer> bloom_;       // downsample chain, level 0 = half resolution
     GLuint lumTex_ = 0, lumFbo_ = 0;       // 256x256 luminance with mipmaps

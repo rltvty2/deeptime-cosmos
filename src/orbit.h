@@ -24,3 +24,7 @@ struct Orbit {
 };
 
 double solveKepler(double M, double e);
+
+// Geocentric position of the Moon (pc, J2000 ecliptic frame) from the main periodic terms of the
+// lunar theory in Meeus, Astronomical Algorithms ch. 47 (~0.05 deg; good enough for eclipses).
+dvec3 moonGeocentricEcliptic(double yearsSinceJ2000);

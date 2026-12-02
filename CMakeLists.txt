@@ -15,7 +15,7 @@ find_path(GLM_INCLUDE_DIR glm/glm.hpp REQUIRED)
 
 add_executable(ourverse
   src/main.cpp src/app.cpp src/common.cpp src/cosmology.cpp src/stellar.cpp src/orbit.cpp
-  src/galaxymodel.cpp src/universe.cpp src/gl_util.cpp src/renderer.cpp src/ui.cpp)
+  src/galaxymodel.cpp src/universe.cpp src/gl_util.cpp src/renderer.cpp src/ui.cpp src/texture.cpp)
 
 target_include_directories(ourverse PRIVATE ${GLM_INCLUDE_DIR} ${SDL2_INCLUDE_DIRS})
 if(TARGET SDL2::SDL2)

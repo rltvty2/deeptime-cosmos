@@ -615,18 +615,95 @@ out vec4 frag;
 uniform int uType;
 uniform vec3 uCol0, uCol1, uCol2, uAtm, uLightDir, uLightCol;
 uniform float uSeed, uTeq, uHasAtm, uTime, uAmbient;
+// real surface maps (Solar System bodies)
+uniform int uTexMode;               // 0 procedural, 1 textured
+uniform sampler2D uDayTex, uNightTex, uCloudTex, uRingTex;
+uniform float uHasNight, uHasClouds, uCityLights, uCloudShift;
+// shadows: eclipsing bodies (camera-relative centre, radius) and the planet's own rings
+uniform vec4 uOcc[4];
+uniform int uNumOcc;
+uniform float uSunAngR;             // angular radius of the star seen from this body (rad)
+uniform vec3 uCenter;
+uniform float uRingIn, uRingOut;    // 0 = no rings
+uniform vec3 uRingN;
+uniform int uRingHasTex;
+
+const float PI = 3.14159265;
+// equirectangular lookup with Tarini's trick against the seam where longitude wraps
+vec2 sphereUV(vec3 n) {
+    float x = atan(n.y, n.x) / (2.0 * PI);
+    float ua = fract(x + 0.5);              // 0..1, seam at longitude 180
+    float ub = fract(x) + 0.5;              // same texels (REPEAT wrap), seam at longitude 0
+    float u = fwidth(ua) <= fwidth(ub) + 1e-6 ? ua : ub;
+    float v = 0.5 - asin(clamp(n.z, -1.0, 1.0)) / PI;
+    return vec2(u, v);
+}
+float shadowFactor(vec3 P) {
+    float f = 1.0;
+    for (int i = 0; i < 4; ++i) {
+        if (i >= uNumOcc) break;
+        vec3 c = uOcc[i].xyz - P;
+        float t = dot(c, uLightDir);
+        if (t <= 0.0) continue;
+        float d = length(c - uLightDir * t);
+        float r = uOcc[i].w, w = max(t * uSunAngR, r * 1e-3);   // penumbra half-width
+        float cover = clamp((r * r) / (w * w), 0.0, 1.0);        // < 1: annular (body smaller than the star)
+        f *= 1.0 - cover * (1.0 - smoothstep(r - w, r + w, d));
+    }
+    if (uRingOut > 0.0) {
+        float den = dot(uLightDir, uRingN);
+        if (abs(den) > 1e-4) {
+            float t = dot(uCenter - P, uRingN) / den;
+            if (t > 0.0) {
+                float r = length(P + uLightDir * t - uCenter);
+                if (r > uRingIn && r < uRingOut) {
+                    float x = (r - uRingIn) / (uRingOut - uRingIn);
+                    float a = uRingHasTex == 1 ? texture(uRingTex, vec2(x, 0.5)).a : 0.6;
+                    f *= 1.0 - 0.85 * a;
+                }
+            }
+        }
+    }
+    return f;
+}
 void main() {
     vec3 N = normalize(vN);
-    vec3 P = normalize(vLocal) + vec3(uSeed * 13.1, uSeed * 7.7, uSeed * 3.3);
+    vec3 nl = normalize(vLocal);
+    vec3 P = nl + vec3(uSeed * 13.1, uSeed * 7.7, uSeed * 3.3);
     vec3 V = normalize(-vRel);
     float lat = vLocal.z;
     vec3 base;
     vec3 emit = vec3(0.0);
     float spec = 0.0;
+    float clouds = 0.0;
     float boil = smoothstep(340.0, 520.0, uTeq);
     float melt = smoothstep(850.0, 1400.0, uTeq);
     float frozen = 1.0 - smoothstep(200.0, 265.0, uTeq);
-    if (uType == 7 || uType == 8 || uType == 9) {       // giant planets: bands
+    float ndl = dot(N, uLightDir);
+    if (uTexMode == 1) {
+        vec2 uv = sphereUV(nl);
+        base = texture(uDayTex, uv).rgb;
+        if (uHasClouds > 0.5) {
+            // oceans: blue-dominant dark pixels of the day map give the sun glint
+            float water = smoothstep(0.01, 0.04, base.b - max(base.r, base.g)) * (1.0 - smoothstep(0.08, 0.2, dot(base, vec3(0.33))));
+            spec = water * (1.0 - boil) * (1.0 - frozen);
+            base = mix(base, vec3(0.45, 0.33, 0.22), boil * water);                        // seas boil away
+            base = mix(base, vec3(0.9, 0.93, 0.97), frozen * 0.85);                        // snowball
+            clouds = texture(uCloudTex, uv + vec2(uCloudShift, 0.0)).r * (1.0 - boil * 0.8);
+            base = mix(base, vec3(1.0), clouds * 0.92);
+            spec *= 1.0 - clouds;
+        }
+        if (uHasNight > 0.5) {
+            // city lights on the night side (fade across the terminator, hidden by clouds)
+            vec3 lights = texture(uNightTex, uv).rgb;
+            emit += lights * vec3(1.0, 0.85, 0.6) * 0.8 * uCityLights * (1.0 - boil) *
+                    (1.0 - smoothstep(-0.15, 0.05, ndl)) * (1.0 - 0.7 * clouds);
+        }
+        float h = fbm(P * 2.5, 4);
+        float cr = 1.0 - smoothstep(0.0, 0.05, abs(h - 0.5));
+        emit += blackbody(max(uTeq, 1000.0)) * melt * (0.3 + 2.0 * cr);
+        base = mix(base, vec3(0.08, 0.06, 0.05), melt * 0.8);
+    } else if (uType == 7 || uType == 8 || uType == 9) {       // giant planets: bands
         float warp = fbm(P * 3.0, 4);
         float band = sin(lat * (uType == 8 ? 10.0 : 22.0) + warp * 3.0 + uSeed * 10.0);
         float fine = fbm(vec3(lat * 40.0, P.x * 2.0, P.y * 2.0), 3);
@@ -673,14 +750,14 @@ void main() {
             base = mix(base, vec3(0.08, 0.06, 0.05), melt * 0.8);
         }
     }
-    float ndl = dot(N, uLightDir);
+    float sh = shadowFactor(vRel);
     float diff = smoothstep(-0.05, 0.25, ndl) * max(ndl, 0.0) * 0.9 + smoothstep(-0.1, 0.1, ndl) * 0.1;
     vec3 Hh = normalize(uLightDir + V);
-    vec3 col = base * uLightCol * diff + base * uAmbient;
-    col += uLightCol * spec * pow(max(dot(N, Hh), 0.0), 60.0) * 0.6 * step(0.0, ndl);
+    vec3 col = base * uLightCol * diff * sh + base * uAmbient;
+    col += uLightCol * sh * spec * pow(max(dot(N, Hh), 0.0), 60.0) * 0.6 * step(0.0, ndl);
     if (uHasAtm > 0.5) {
         float fres = pow(1.0 - max(dot(N, V), 0.0), 3.0);
-        col += uAtm * uLightCol * fres * smoothstep(-0.3, 0.4, ndl) * 0.9;
+        col += uAtm * uLightCol * fres * smoothstep(-0.3, 0.4, ndl) * 0.9 * sh;
     }
     col += emit;
     frag = vec4(col, 1.0);
@@ -694,15 +771,106 @@ in vec3 vRel;
 out vec4 frag;
 uniform vec3 uColor;
 uniform float uIntensity, uTime, uSeed;
+uniform int uTexMode;
+uniform sampler2D uTex;
+const float PI = 3.14159265;
 void main() {
     vec3 N = normalize(vN);
     vec3 V = normalize(-vRel);
     float mu = max(dot(N, V), 0.0);
     float limb = 0.35 + 0.65 * pow(mu, 0.6);
-    float g = fbm(normalize(vLocal) * 40.0 + vec3(uTime * 0.05, uSeed, 0.0), 4);
-    float spots = smoothstep(0.72, 0.8, fbm(normalize(vLocal) * 4.0 + vec3(uSeed), 4));
-    vec3 c = uColor * limb * (0.85 + 0.3 * g) * (1.0 - 0.6 * spots);
-    frag = vec4(c * uIntensity, 1.0);
+    vec3 nl = normalize(vLocal);
+    float g = fbm(nl * 40.0 + vec3(uTime * 0.05, uSeed, 0.0), 4);
+    float pattern;
+    if (uTexMode == 1) {
+        float x = atan(nl.y, nl.x) / (2.0 * PI);
+        float ua = fract(x + 0.5), ub = fract(x) + 0.5;
+        vec2 uv = vec2(fwidth(ua) <= fwidth(ub) + 1e-6 ? ua : ub, 0.5 - asin(clamp(nl.z, -1.0, 1.0)) / PI);
+        // use the map's brightness pattern (granulation, faculae, spots), coloured by temperature
+        pattern = dot(texture(uTex, uv).rgb, vec3(0.3, 0.5, 0.2)) * 1.6 * (0.92 + 0.16 * g);
+    } else {
+        float spots = smoothstep(0.72, 0.8, fbm(nl * 4.0 + vec3(uSeed), 4));
+        pattern = (0.85 + 0.3 * g) * (1.0 - 0.6 * spots);
+    }
+    frag = vec4(uColor * limb * pattern * uIntensity, 1.0);
+}
+)";
+
+// ---------------------------------------------------------------------------- atmospheres
+// Single scattering (Rayleigh + Mie) along the view ray through a spherical shell, in units of
+// the planet radius. Output: in-scattered light (rgb) and mean transmittance (a), blended as
+// dst * a + rgb so the atmosphere both glows and dims what lies behind it.
+inline const std::string atmosphereFS = R"(
+in vec3 vLocal;
+in vec3 vN;
+in vec3 vRel;
+out vec4 frag;
+uniform vec3 uCenter;          // camera-relative planet centre (world units)
+uniform float uPlanetR;        // planet radius (world units); uRadius (vertex shader) is the shell
+uniform float uTop, uH;        // shell radius and scale height, in planet radii
+uniform vec3 uBetaR;           // Rayleigh scattering per planet radius at the surface
+uniform float uBetaM;          // Mie (haze/dust) scattering per planet radius at the surface
+uniform vec3 uMieCol;
+uniform float uG;
+uniform vec3 uLightDir, uLightCol;
+uniform float uInside;         // 1 if the camera is inside the shell
+const float PI = 3.14159265;
+vec2 sph(vec3 o, vec3 d, float R) {          // ray-sphere (centred at origin) entry/exit
+    float b = dot(o, d), c = dot(o, o) - R * R, h = b * b - c;
+    if (h < 0.0) return vec2(1e9, -1e9);
+    h = sqrt(h);
+    return vec2(-b - h, -b + h);
+}
+void main() {
+    vec3 d = normalize(vRel);
+    // draw each pixel once: front faces from outside, back faces from inside
+    float facing = dot(normalize(vN), d);
+    if ((uInside < 0.5 && facing > 0.0) || (uInside > 0.5 && facing < 0.0)) discard;
+    vec3 o = -uCenter / uPlanetR;
+    vec2 ta = sph(o, d, uTop);
+    if (ta.y <= 0.0 || ta.x > ta.y) discard;
+    float t0 = max(ta.x, 0.0), t1 = ta.y;
+    vec2 tp = sph(o, d, 1.0);
+    if (tp.x > 0.0 && tp.x < t1) t1 = tp.x;          // stop at the ground
+    const int N = 16;
+    float ds = (t1 - t0) / float(N);
+    vec3 L = uLightDir;
+    vec3 sumR = vec3(0.0), sumM = vec3(0.0);
+    float odCam = 0.0;
+    vec3 betaE = uBetaR + vec3(uBetaM * 1.1);
+    for (int i = 0; i < N; ++i) {
+        vec3 p = o + d * (t0 + (float(i) + 0.5) * ds);
+        float hgt = length(p) - 1.0;
+        float dens = exp(-hgt / uH) * ds;
+        odCam += dens * 0.5;
+        // sunlight reaching p: blocked by the planet (soft terminator), dimmed along the way
+        vec2 tl = sph(p, L, uTop);
+        float lit = 1.0;
+        vec2 tg = sph(p, L, 1.0);
+        if (tg.x > 0.0) {
+            float b = dot(p, L);
+            float miss = sqrt(max(dot(p, p) - b * b, 0.0));   // closest approach of the sun ray
+            lit = smoothstep(0.985, 1.0, miss);
+        }
+        float odSun = 0.0;
+        float dl = tl.y / 6.0;
+        for (int j = 0; j < 6; ++j) {
+            vec3 q = p + L * ((float(j) + 0.5) * dl);
+            odSun += exp(-(length(q) - 1.0) / uH) * dl;
+        }
+        vec3 att = exp(-betaE * (odCam + odSun)) * lit;
+        sumR += dens * att;
+        sumM += dens * att;
+        odCam += dens * 0.5;
+    }
+    float mu = dot(d, L);
+    float phR = 3.0 / (16.0 * PI) * (1.0 + mu * mu);
+    float g2 = uG * uG;
+    float phM = 3.0 / (8.0 * PI) * ((1.0 - g2) * (1.0 + mu * mu)) / ((2.0 + g2) * pow(1.0 + g2 - 2.0 * uG * mu, 1.5));
+    // surfaces are shaded as albedo * light (no 1/pi), so scattered radiance gets the same factor pi
+    vec3 inscatter = uLightCol * (sumR * uBetaR * phR + sumM * uBetaM * uMieCol * phM) * PI;
+    vec3 T = exp(-betaE * odCam);
+    frag = vec4(inscatter, dot(T, vec3(1.0 / 3.0)));
 }
 )";
 
@@ -726,21 +894,32 @@ in vec3 vRel;
 out vec4 frag;
 uniform vec3 uCenter, uLightDir, uLightCol, uColor;
 uniform float uInner, uOuter, uPlanetR, uSeed, uMode;
+uniform int uHasTex;
+uniform sampler2D uTex;
 void main() {
     float r = length(vUV) * uOuter;
     if (r < uInner || r > uOuter) discard;
     float x = (r - uInner) / (uOuter - uInner);
     if (uMode < 0.5) {
-        float bands = fbm(vec3(x * 60.0, uSeed, 0.0), 4);
-        float a = smoothstep(0.25, 0.6, bands) * 0.85 * (1.0 - smoothstep(0.9, 1.0, x)) * smoothstep(0.0, 0.05, x);
-        a *= 1.0 - 0.9 * smoothstep(0.62, 0.64, x) * (1.0 - smoothstep(0.66, 0.68, x));   // a Cassini-like gap
-        // planet shadow
+        vec3 c; float a;
+        if (uHasTex == 1) {
+            vec4 t = texture(uTex, vec2(x, 0.5));
+            c = t.rgb; a = t.a;
+        } else {
+            float bands = fbm(vec3(x * 60.0, uSeed, 0.0), 4);
+            a = smoothstep(0.25, 0.6, bands) * 0.85 * (1.0 - smoothstep(0.9, 1.0, x)) * smoothstep(0.0, 0.05, x);
+            a *= 1.0 - 0.9 * smoothstep(0.62, 0.64, x) * (1.0 - smoothstep(0.66, 0.68, x));   // a Cassini-like gap
+            c = uColor * (0.75 + 0.5 * bands);
+        }
+        // the planet's shadow falls on the part of the rings facing away from the star
         vec3 p = vRel - uCenter;
-        float tca = dot(-p, uLightDir);
+        float along = dot(p, uLightDir);
         float shadow = 1.0;
-        if (tca < 0.0) { float d2 = dot(p, p) - tca * tca; if (d2 < uPlanetR * uPlanetR) shadow = 0.08; }
-        vec3 c = uColor * (0.75 + 0.5 * bands) * uLightCol * shadow;
-        frag = vec4(c, a);
+        if (along < 0.0) {
+            float d = sqrt(max(dot(p, p) - along * along, 0.0));
+            shadow = mix(0.06, 1.0, smoothstep(uPlanetR * 0.98, uPlanetR * 1.02, d));
+        }
+        frag = vec4(c * uLightCol * shadow, a);
     } else {                                             // protoplanetary disc
         float n = fbm(vec3(vUV * 8.0, uSeed), 5);
         float a = exp(-x * 3.0) * (0.5 + n) * smoothstep(0.0, 0.02, x) * 0.9;
