@@ -156,3 +156,15 @@ surface to a billion light years without jitter.
 
 Debugging: `OURVERSE_SKIP=<bitmask>` skips render passes (1 bodies, 2 background, 4 galaxies,
 8 glow, 16 stars).
+
+## License
+
+Ourverse is released under the [MIT License](LICENSE).
+
+Third-party material:
+
+* `src/font_atlas.h` is a bitmap rendered from **DejaVu Sans Mono** (Bitstream Vera / DejaVu
+  font licence, which permits redistribution of the fonts and derived works).
+* The catalogue values in `data/` are compiled from published astronomical measurements
+  (facts, not copyrighted works). The optional HYG database is not included; it is distributed
+  by its authors under CC BY-SA 4.0.
