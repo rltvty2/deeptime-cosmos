@@ -234,8 +234,11 @@ surface to a billion light years without jitter.
 Debugging: `DEEPTIME_SKIP=<bitmask>` skips render passes (1 bodies, 2 background, 4 galaxies,
 8 glow, 16 stars, 32 cloud deck, 64 atmospheres, 128 aurora).
 
-## Third-party material
+## License
 
+Deeptime Cosmos is released under the [MIT License](LICENSE).
+
+Third-party material:
 
 * `data/textures/` holds planetary maps by **Solar System Scope** (based on NASA data), CC BY 4.0;
   see `data/textures/CREDITS.md`.
