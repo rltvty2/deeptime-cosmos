@@ -39,6 +39,7 @@ public:
     void resize(int w, int h);
     void render(Universe& u, const ViewInfo& v, const RenderSettings& s, const std::vector<uint64_t>& activeSystems);
     void sectorsChanged() { sectorDirty_ = true; }
+    void setCloudSeed(const vec3& s) { cloudSeed_ = s; }   // reproducible weather (--weather-seed)
     // Anti-aliasing: MSAA sample count (1 = off) and an optional FXAA pass
     void setAntialiasing(int msaaSamples, bool fxaa);
     int msaa() const { return msaa_; }
@@ -57,10 +58,12 @@ public:
 private:
     Shader starSh_, galPtSh_, galQuadSh_, glowSh_, compSh_, bgSh_, toneSh_, planetSh_, sunSh_, ringSh_, lineSh_;
     Framebuffer hdr_, glow_, ldr_;
-    Shader toneMSSh_, fxaaSh_, downSh_, upSh_, lumSh_, adaptSh_, atmSh_;
+    Shader toneMSSh_, fxaaSh_, downSh_, upSh_, lumSh_, adaptSh_, atmSh_, cloudSh_, auroraSh_, coronaSh_;
+    void drawCoronas(Universe& u, const ViewInfo& v, const std::vector<uint64_t>& active);
+    vec3 cloudSeed_{0};
     TextureCache tex_;
-    struct BodyTextures { GLuint day = 0, night = 0, clouds = 0, ring = 0; };
-    BodyTextures texturesFor(const Universe& u, const System& sys, const Body& b);
+    struct BodyTextures { GLuint day = 0, night = 0, ring = 0, spec = 0, norm = 0; bool earth = false; };
+    BodyTextures texturesFor(const Universe& u, const System& sys, const Body& b, bool wantRelief = false);
     dmat3 bodySpin(const Universe& u, const System& sys, int b, const dvec3& bodyPos);
     Framebuffer resolved_;                 // single-sample copy of the MSAA scene
     std::vector<Framebuffer> bloom_;       // downsample chain, level 0 = half resolution
@@ -71,6 +74,7 @@ private:
     void postProcess(const RenderSettings& s, GLuint sceneTex);
     int msaa_ = 4, maxSamples_ = 1;
     float maxPointSize_ = 64;
+    int dbg = 0;   // OURVERSE_SKIP bitmask: 1 bodies 2 background 4 galaxies 8 glow 16 stars 32 clouds 64 atmospheres 128 aurora
     bool fxaa_ = false;
     GLuint emptyVao_ = 0;
     GLuint sphereVao_ = 0, sphereVbo_ = 0, sphereIbo_ = 0; int sphereCount_ = 0;

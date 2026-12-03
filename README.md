@@ -23,7 +23,8 @@ Options:
 | `--galaxies N` | procedural galaxies (default 300000) |
 | `--density X` | scale the local procedural star density (default 1) |
 | `--depth X` | how far out the stars around the camera reach (default 1.6; 1.0 = old, lighter setting) |
-| `--size WxH` | window size |
+| `--size WxH` | window size (implies windowed) |
+| `--windowed` | start in a window instead of fullscreen |
 | `--goto NAME`, `--look NAME` | start by flying to / looking at an object |
 | `--time Y` | start Y years after J2000 (negative = past) |
 | `--shot file.ppm --frames N --hidden` | render N frames off-screen, save a screenshot, exit |
@@ -31,12 +32,15 @@ Options:
 | `--bloom S`, `--no-bloom`, `--no-autoexp` | bloom strength (default 0.04), or turn bloom / automatic exposure off |
 | `--no-vsync` | do not cap the frame rate at the monitor refresh (benchmarking) |
 | `--glare STYLE` | star glare: `round` (default), `cross`, `jwst`, `lens`, `eye`, `airy` |
+| `--weather-seed X,Y,Z` | reuse a sky: the seed printed at startup (e.g. `--weather-seed 70.84,77.65,85.18`) |
 | `--zoom F`, `--sunward` | with `--goto`: scale the viewing distance / view the body from its star's side (testing) |
 
 The defaults target a dedicated GPU (tested on an RTX 4060: ~300 fps at 1080p with 8x MSAA). On
 integrated or software graphics, use e.g. `--stars 120000 --galaxies 30000 --depth 1.0`.
 
 ## Controls (F1 in the app)
+
+Ourverse starts fullscreen, at the present moment, with time running at 1 second per second.
 
 | | |
 |---|---|
@@ -52,7 +56,8 @@ integrated or software graphics, use e.g. `--stars 120000 --galaxies 30000 --dep
 | 1 … 0 | Planck time, nucleosynthesis, recombination, first stars, young Milky Way, Solar System formation, now, Andromeda collision, Sun red giant, far future |
 | Timeline (bottom) | click or drag to jump anywhere on a log scale |
 | `[` `]`, `-` `=`, `;` `'`, M | star magnitude limit, exposure, galaxy glow, glow on/off |
-| O, Tab, I | orbits, labels, info panel |
+| O, U, Tab, I | orbits, the whole HUD, labels, info panel |
+| F11 or Alt+Enter | fullscreen / window (starts fullscreen; `--windowed` starts in a window) |
 | F2, F3 | FXAA on/off, cycle MSAA off / 2x / 4x / 8x |
 | F4, F5 | bloom on/off, automatic exposure on/off |
 | F6 | star glare style: soft round glow (default), four spikes, six spikes (JWST), lens sunstar, human-eye glare, Airy rings |
@@ -137,10 +142,34 @@ keep their exposure. Stars are dimmed and reddened by interstellar dust along th
 sight (~0.8 mag/kpc in the plane near the Sun, much more towards the Galactic Centre).
 
 Planets close up: the Sun, Mercury, Venus (cloud tops), Earth, the Moon, Mars, Jupiter, Saturn
-(and its rings), Uranus and Neptune use real 2k surface maps (`data/textures`, CC BY 4.0, see
-`data/textures/CREDITS.md`). Earth has moving clouds, sun glint on the oceans and city lights on
-the night side (from about 1900), and it turns by the real Earth Rotation Angle, so the lit
-hemisphere matches the date and time; tidally locked moons keep one face to their planet.
+(and its rings), Uranus and Neptune use real surface maps (`data/textures`, CC BY 4.0, see
+`data/textures/CREDITS.md`): 8k for Earth, the Moon, Mars and Mercury, 4k for the Sun, Jupiter,
+Saturn and Venus, 2k for Uranus and Neptune. The 2k map shows at once and the largest one is
+decoded on a background thread and swapped in when ready. Earth turns by the real Earth Rotation
+Angle, so the lit hemisphere matches the date and time; tidally locked moons keep one face to
+their planet.
+
+Earth's surface effects are ported from the **apsides** flight simulator:
+
+* **Weather.** A procedural cloud deck about 10 km up (its own translucent shell, so it has
+  parallax and stands clear of the limb) with Earth's climatology by latitude (wet ITCZ, clear
+  subtropical highs, cloudy storm tracks and Southern Ocean, dry poles), mid-latitude and tropical
+  cyclones that spiral the right way for their hemisphere, advection by the real zonal winds, and
+  a two-phase blend so the bands never shear into stripes. The ground gets the deck's shadow.
+  A fresh random sky every run (the seed is printed at startup; `--weather-seed` reuses one).
+* **Night side and city lights.** As in apsides, Earth is lit by the Sun alone (no ambient fill),
+  so land, sea and cloud are dark at night apart from the lights. The night map's dark base is cut away by a threshold on
+  luminance, keeping the lamps linear and their colour; cloud overhead dims them. Lights appear
+  from about 1900 onward.
+* **Oceans.** Dark water (~6% albedo) masked by the authored specular map (lakes and inland seas
+  included, sea ice excluded), Cox-Munk sunglint with patchy wind roughness, Fresnel sky reflection.
+* **Relief.** The 8k normal map tilts the shading normal so mountains catch the light; it is only
+  fetched once Earth is large on screen (it costs ~135 MB of video memory).
+* **Aurora.** An emissive shell from 80 to 400 km around the real geomagnetic pole (9.3 deg from
+  the spin axis, towards 72.7 W) at ~21 deg magnetic colatitude, with drifting curtains and the
+  real emission lines: N2+ violet near 95 km, oxygen green (557.7 nm) near 120 km, oxygen red
+  (630 nm) up to 400 km, washed out on the day side.
+
 Atmospheres are rendered by single scattering (Rayleigh + Mie) through a shell around the
 planet: Earth's blue limb and haze, Mars' thin dusty air, Venus' and Titan's hazes, faint haze
 on the giants. Bodies cast eclipse shadows on each other with soft penumbras, Saturn's rings
@@ -169,7 +198,7 @@ camera. Positions on the GPU use a split high/low camera position, so you can fl
 surface to a billion light years without jitter.
 
 Debugging: `OURVERSE_SKIP=<bitmask>` skips render passes (1 bodies, 2 background, 4 galaxies,
-8 glow, 16 stars).
+8 glow, 16 stars, 32 cloud deck, 64 atmospheres, 128 aurora).
 
 ## License
 
@@ -179,6 +208,8 @@ Third-party material:
 
 * `data/textures/` holds planetary maps by **Solar System Scope** (based on NASA data), CC BY 4.0;
   see `data/textures/CREDITS.md`.
+* Earth's weather, city-light, ocean, relief and aurora shading is ported from the **apsides**
+  flight simulator (the cloud GLSL verbatim).
 * `src/third_party/stb_image.h` (image loading) is by Sean Barrett, public domain / MIT.
 * `src/font_atlas.h` is a bitmap rendered from **DejaVu Sans Mono** (Bitstream Vera / DejaVu
   font licence, which permits redistribution of the fonts and derived works).

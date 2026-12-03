@@ -29,6 +29,204 @@ float fbm(vec3 p, int oct) {
 }
 )";
 
+// Earth's weather, ported verbatim from apsides (main.cpp GLSL_NOISE + GLSL_CLOUD): a procedural
+// cloud field with latitude climatology, drifting mid-latitude and tropical cyclones, advection by
+// the real zonal winds, and a two-phase blend so it never shears into stripes. Shared by the
+// surface (cloud shadows, light blocking) and the cloud-deck shader so they always agree.
+// Uniforms: uCloudSeed (random per run), uCloudT (simulated seconds).
+inline const std::string weather = R"(
+float hash(vec3 p){ return fract(sin(dot(p, vec3(127.1,311.7,74.7))) * 43758.5453); }
+float noise(vec3 p){
+    vec3 i = floor(p), f = fract(p);
+    f = f*f*(3.0-2.0*f);
+    float n = mix(mix(mix(hash(i+vec3(0,0,0)), hash(i+vec3(1,0,0)), f.x),
+                      mix(hash(i+vec3(0,1,0)), hash(i+vec3(1,1,0)), f.x), f.y),
+                  mix(mix(hash(i+vec3(0,0,1)), hash(i+vec3(1,0,1)), f.x),
+                      mix(hash(i+vec3(0,1,1)), hash(i+vec3(1,1,1)), f.x), f.y), f.z);
+    return n;
+}
+float fbm(vec3 p){
+    float a = 0.5, s = 0.0;
+    for (int i = 0; i < 5; ++i){ s += a * noise(p); p *= 2.03; a *= 0.5; }
+    return s;
+}
+
+uniform vec3  uCloudSeed;   // re-rolled every run
+uniform float uCloudT;      // seconds, for advection and evolution
+
+// Zonal wind by latitude - Earth's actual general circulation: trade winds
+// blowing westward in the tropics, westerlies eastward in mid-latitudes, and
+// weak easterlies over the poles. Metres per second, positive eastward.
+float zonalWind(float lat){
+    float a = abs(lat);
+    float w1 = smoothstep(0.436, 0.663, a);      // 25 -> 38 degrees
+    float w2 = smoothstep(0.960, 1.187, a);      // 55 -> 68 degrees
+    // Polar easterlies are weak and die away towards the pole itself; taper
+    // them to calm, which also stops the 1/cos(lat) angular speed exploding.
+    return mix(mix(-6.0, 11.0, w1), -4.0, w2) * (1.0 - smoothstep(1.22, 1.50, a));
+}
+
+// Per-phase seed: cloudAt evaluates two independent weather states.
+vec3 gSeed;
+
+// fbm with the domain rotated between octaves, so no two octaves share the
+// lattice axes. Plain value noise thresholded hard shows its boxy grid as
+// rectangular blotches; rotation breaks that up. Six octaves reach features
+// a few tens of km across, so cloud holds detail closer in.
+const mat3 OCT_ROT = mat3( 0.00,  0.80,  0.60,
+                          -0.80,  0.36, -0.48,
+                          -0.60, -0.48,  0.64);
+float fbmR(vec3 p){
+    float a = 0.5, s = 0.0;
+    for (int i = 0; i < 6; ++i){ s += a * noise(p); p = OCT_ROT * p * 2.02; a *= 0.5; }
+    return s;
+}
+
+// ---- weather -------------------------------------------------------------
+float hashC(vec4 c){
+    return fract(sin(dot(c, vec4(127.1, 311.7, 74.7, 53.3))
+                     + dot(gSeed, vec3(1.37, 2.11, 0.73))) * 43758.5453);
+}
+float gauss(float x, float m, float w){ float d = (x - m) / w; return exp(-d * d); }
+
+// Climatology: how much cloud each latitude carries on average, as a shift in
+// the cover threshold. Fitted so the zonal means follow the observed pattern -
+// a wet ITCZ just north of the equator, clear subtropical highs where the
+// deserts are, cloudy storm tracks, the Southern Ocean cloudiest of all, dry
+// polar caps - giving 66% global cover against Earth's ~67%.
+float climateBias(float latDeg){
+    float a = abs(latDeg);
+    return -0.022
+         + 0.060 * gauss(latDeg,  6.0,  7.0)     // ITCZ
+         - 0.070 * gauss(a,      25.0,  9.0)     // subtropical highs
+         + 0.060 * gauss(a,      55.0, 14.0)     // storm tracks
+         + 0.035 * gauss(latDeg,-58.0,  9.0)     // Southern Ocean
+         - 0.030 * gauss(a,      85.0,  8.0);    // polar caps
+}
+
+// Mid-latitude cyclones. Centres sit on a jittered 30 x 15 degree lattice in
+// the wind-advected frame, so they drift east with the westerlies; each lives
+// a few days, swelling and dying away, then reappears elsewhere. Near a centre
+// the sample point is twisted, more strongly inward, which winds the cloud
+// field into a spiral - anticlockwise in the north, clockwise in the south, as
+// real lows turn - and cover is raised around it.
+const float CELL_LON = 0.5235988;   // 30 degrees, 12 cells: wraps seamlessly
+const float CELL_LAT = 0.2617994;   // 15 degrees
+const float LIFE_S   = 388800.0;    // 4.5 days
+
+vec2 cyclones(vec2 ll, out float boost){        // ll = (lat, lon)
+    boost = 0.0;
+    vec2 cell = floor(vec2(ll.y / CELL_LON, ll.x / CELL_LAT));
+    vec2 offs = vec2(0.0);
+    // Each cyclone's influence is cut to exactly zero by 0.28 rad (~16 deg).
+    // The nearest centre this search does not visit is always further than
+    // that: two lattice rows away is at least 1.2 * 15 = 18 deg, and three
+    // columns away is 60 deg of longitude, still over 18 deg of arc at the
+    // highest latitude a cyclone reaches. Without the cut-off, a pixel
+    // crossing a cell boundary swaps which cyclones it sees, and the twist
+    // jumps along dead-straight lattice lines.
+    for (int dy = -1; dy <= 1; ++dy)
+    for (int dx = -2; dx <= 2; ++dx) {
+        vec2  c  = cell + vec2(dx, dy);
+        float cx = mod(c.x, 12.0);
+        float ph = uCloudT / LIFE_S + hashC(vec4(cx, c.y, 0.0, 7.0));
+        float ep = floor(ph);
+        float env = sin(3.14159265 * fract(ph));            // birth -> death
+        float lat0 = (c.y + 0.2 + 0.6 * hashC(vec4(cx, c.y, ep, 1.0))) * CELL_LAT;
+        float lon0 = (c.x + hashC(vec4(cx, c.y, ep, 2.0))) * CELL_LON;
+        float al = abs(lat0);
+        // Mid-latitude storm tracks, plus a sparser tropical-cyclone belt at
+        // 10-25 degrees - same swirl, same hemisphere-dependent sense.
+        float track = smoothstep(0.52, 0.70, al) * (1.0 - smoothstep(1.05, 1.22, al));
+        float tropBelt = smoothstep(0.14, 0.20, al) * (1.0 - smoothstep(0.40, 0.48, al));
+        track = max(track, tropBelt * step(0.55, hashC(vec4(cx, c.y, ep, 5.0))));
+        float s = env * track * step(0.35, hashC(vec4(cx, c.y, ep, 3.0)));
+        if (s <= 0.0) continue;
+
+        float dl = ll.y - lon0;
+        dl -= 6.2831853 * floor((dl + 3.14159265) / 6.2831853);
+        vec2  d = vec2(dl * cos(ll.x), ll.x - lat0);         // (east, north)
+        float r = mix(0.12, 0.22, hashC(vec4(cx, c.y, ep, 4.0)));
+        float q = dot(d, d) / (r * r);
+        s *= 1.0 - smoothstep(0.18, 0.28, length(d));
+        float a = -1.9 * s * exp(-q) * sign(lat0);
+        vec2  dr = vec2(cos(a) * d.x - sin(a) * d.y, sin(a) * d.x + cos(a) * d.y);
+        offs  += dr - d;
+        boost += 0.10 * s * exp(-0.6 * q);
+    }
+    ll.x += offs.y;
+    ll.y += offs.x / max(cos(ll.x), 0.15);
+    return ll;
+}
+
+// One weather state: the pre-threshold cloud field after tAdv seconds of
+// advection. Cyclone lifecycles and slow evolution still run on real time.
+float cloudPhase(vec3 dirBody, float tAdv){
+    float lat = asin(clamp(dirBody.z, -1.0, 1.0));
+    float lon = atan(dirBody.y, dirBody.x);
+    float cl  = max(cos(lat), 0.15);             // no blow-up at the poles
+    lon -= zonalWind(lat) * tAdv / (6.371e6 * cl);
+
+    float boost;
+    vec2 ll = cyclones(vec2(lat, lon), boost);
+
+    // The jet shears mid-latitude cloud into long east-west bands and fronts.
+    // Remap latitude so the field runs up to ~2x faster north-south through
+    // the storm tracks, which stretches features along the flow. The offset
+    // returns to zero at the pole, so the pole stays a single point; squeezing
+    // global z instead stacks the cloud into rings around it.
+    float al = abs(ll.x);
+    float latS = ll.x + sign(ll.x) * 0.32 * smoothstep(0.45, 0.95, al)
+                                          * (1.0 - smoothstep(1.00, 1.5708, al));
+    vec3 p = vec3(cos(latS) * cos(ll.y), cos(latS) * sin(ll.y), sin(latS)) * 3.0;
+    // The trade winds streak tropical cloud east-west as well. Near the
+    // equator lines of constant z are close to great circles, so squeezing z
+    // there gives zonal streaks; it fades out by ~25 degrees, well before
+    // the latitudes where the same squeeze would stack rings round the pole.
+    float tropZ = 1.0 - smoothstep(0.30, 0.45, abs(ll.x));
+    p.z *= mix(1.0, 1.8, tropZ);
+
+    p += gSeed;
+    // Slow formation and decay, on top of the phase cross-fade.
+    p += vec3(uCloudT * 3.0e-6);
+    // one cheap warp octave for wispy edges instead of round blobs
+    p += 0.22 * (noise(p * 2.1) - 0.5);
+    float n = fbmR(p);
+    return n + boost;
+}
+
+// Two-phase advection. Advecting one pattern forever lets the latitude bands
+// shear past each other without limit, winding the cloud into ever finer
+// streaks - after a few weeks of sim time the whole planet is concentric
+// stripes. Instead two independent weather states each advect for at most
+// PHASE_S and then restart with a fresh seed, offset half a cycle, and are
+// cross-faded so that each is invisible at the moment it restarts. The blend
+// preserves variance, so mid-fade the sky keeps its contrast instead of
+// washing out into an average.
+const float PHASE_S = 172800.0;                  // 2 days
+float cloudAt(vec3 dirBody){
+    float ph = uCloudT / PHASE_S;
+    float fa = fract(ph),       ea = floor(ph);
+    float fb = fract(ph + 0.5), eb = floor(ph + 0.5);
+    float wa = 1.0 - abs(2.0 * fa - 1.0);        // 0 at A's restart
+    float wb = 1.0 - wa;                         // 0 at B's restart
+
+    gSeed = uCloudSeed + 97.0 * fract(vec3(ea * 0.6180339, ea * 0.4142136, ea * 0.7320508));
+    float na = cloudPhase(dirBody, fa * PHASE_S);
+    gSeed = uCloudSeed + 97.0 * fract(vec3(eb * 0.6180339 + 0.5, eb * 0.4142136 + 0.25,
+                                           eb * 0.7320508 + 0.75));
+    float nb = cloudPhase(dirBody, fb * PHASE_S);
+
+    const float MEAN = 0.49;
+    float n = MEAN + (wa * (na - MEAN) + wb * (nb - MEAN)) / sqrt(wa * wa + wb * wb);
+
+    float lat = asin(clamp(dirBody.z, -1.0, 1.0));
+    // 66% global cover, most of it thin rather than solid, as on Earth.
+    return smoothstep(0.36, 0.70, n + climateBias(degrees(lat)));
+}
+
+)";
+
 // Stellar evolution in Gyr units; mirrors stellar.cpp.
 inline const std::string evolution = R"(
 float lifeMS(float M) { return 10.0 * pow(max(M, 0.08), -2.5) + 0.003; }
@@ -617,8 +815,13 @@ uniform vec3 uCol0, uCol1, uCol2, uAtm, uLightDir, uLightCol;
 uniform float uSeed, uTeq, uHasAtm, uTime, uAmbient;
 // real surface maps (Solar System bodies)
 uniform int uTexMode;               // 0 procedural, 1 textured
-uniform sampler2D uDayTex, uNightTex, uCloudTex, uRingTex;
-uniform float uHasNight, uHasClouds, uCityLights, uCloudShift;
+uniform sampler2D uDayTex, uNightTex, uRingTex, uSpecTex, uNormTex;
+uniform float uHasNight, uCityLights;
+// Earth (from apsides): ocean mask, normal-map relief, procedural weather
+uniform int uWeather;               // 1 = Earth: cloud shadows, ocean model, lights under cloud
+uniform float uHasSpec, uHasNorm, uNormStr, uNormY;
+uniform mat3 uToBody;               // world -> body-fixed
+uniform float uCloudH;              // cloud-deck height in planet radii
 // shadows: eclipsing bodies (camera-relative centre, radius) and the planet's own rings
 uniform vec4 uOcc[4];
 uniform int uNumOcc;
@@ -629,15 +832,22 @@ uniform vec3 uRingN;
 uniform int uRingHasTex;
 
 const float PI = 3.14159265;
-// equirectangular lookup with Tarini's trick against the seam where longitude wraps
+// Equirectangular lookup without a seam. u jumps from 1 to 0 at longitude 180, so the GPU's own
+// derivative of u (used to pick the mip level) explodes there and leaves a one-pixel line.
+// Instead the derivatives are computed analytically from the direction, which is continuous,
+// and handed to textureGrad: every pixel on either side of the seam agrees on the mip level.
+vec2 gDx, gDy;
 vec2 sphereUV(vec3 n) {
-    float x = atan(n.y, n.x) / (2.0 * PI);
-    float ua = fract(x + 0.5);              // 0..1, seam at longitude 180
-    float ub = fract(x) + 0.5;              // same texels (REPEAT wrap), seam at longitude 0
-    float u = fwidth(ua) <= fwidth(ub) + 1e-6 ? ua : ub;
+    float u = fract(atan(n.y, n.x) / (2.0 * PI) + 0.5);
     float v = 0.5 - asin(clamp(n.z, -1.0, 1.0)) / PI;
+    vec3 nx = dFdx(n), ny = dFdy(n);
+    float ku = 1.0 / (2.0 * PI * max(n.x * n.x + n.y * n.y, 1e-6));     // d(lon)/2pi
+    float kv = -1.0 / (PI * sqrt(max(1.0 - n.z * n.z, 1e-6)));          // d(lat)/pi, v grows south
+    gDx = vec2((n.x * nx.y - n.y * nx.x) * ku, nx.z * kv);
+    gDy = vec2((n.x * ny.y - n.y * ny.x) * ku, ny.z * kv);
     return vec2(u, v);
 }
+vec4 sphereTex(sampler2D s, vec2 uv) { return textureGrad(s, uv, gDx, gDy); }
 float shadowFactor(vec3 P) {
     float f = 1.0;
     for (int i = 0; i < 4; ++i) {
@@ -675,29 +885,49 @@ void main() {
     vec3 base;
     vec3 emit = vec3(0.0);
     float spec = 0.0;
-    float clouds = 0.0;
+    float cloud = 0.0;
+    float water = 0.0;
     float boil = smoothstep(340.0, 520.0, uTeq);
     float melt = smoothstep(850.0, 1400.0, uTeq);
     float frozen = 1.0 - smoothstep(200.0, 265.0, uTeq);
     float ndl = dot(N, uLightDir);
     if (uTexMode == 1) {
         vec2 uv = sphereUV(nl);
-        base = texture(uDayTex, uv).rgb;
-        if (uHasClouds > 0.5) {
-            // oceans: blue-dominant dark pixels of the day map give the sun glint
-            float water = smoothstep(0.01, 0.04, base.b - max(base.r, base.g)) * (1.0 - smoothstep(0.08, 0.2, dot(base, vec3(0.33))));
-            spec = water * (1.0 - boil) * (1.0 - frozen);
-            base = mix(base, vec3(0.45, 0.33, 0.22), boil * water);                        // seas boil away
-            base = mix(base, vec3(0.9, 0.93, 0.97), frozen * 0.85);                        // snowball
-            clouds = texture(uCloudTex, uv + vec2(uCloudShift, 0.0)).r * (1.0 - boil * 0.8);
-            base = mix(base, vec3(1.0), clouds * 0.92);
-            spec *= 1.0 - clouds;
+        // Relief (apsides): tilt the shading normal by the normal map in an east/north/up frame;
+        // uNormY says which way the map's green channel points.
+        if (uHasNorm > 0.5) {
+            vec3 nm = sphereTex(uNormTex, uv).xyz * 2.0 - 1.0;
+            vec3 east = normalize(cross(vec3(0.0, 0.0, 1.0), nl));
+            vec3 north = cross(nl, east);
+            vec3 tilted = normalize(east * (nm.x * uNormStr) + north * (nm.y * uNormStr * uNormY) + nl * max(nm.z, 0.05));
+            N = normalize(transpose(uToBody) * tilted);
+            ndl = dot(N, uLightDir);
+        }
+        base = sphereTex(uDayTex, uv).rgb;
+        if (uWeather == 1) {
+            // Where the surface is wet: the authored specular map knows lakes and inland seas.
+            // It marks the frozen Arctic as water too, so damp it wherever the daymap is white.
+            water = uHasSpec > 0.5 ? sphereTex(uSpecTex, uv).r : smoothstep(0.02, 0.13, base.b - max(base.r, base.g));
+            water *= 1.0 - 0.90 * smoothstep(0.55, 0.78, min(base.r, min(base.g, base.b)));
+            // far future: the seas boil away; a dim young Sun could freeze them
+            base = mix(base, vec3(0.45, 0.33, 0.22), boil * water);
+            base = mix(base, vec3(0.9, 0.93, 0.97), frozen * 0.85);
+            water *= (1.0 - boil) * (1.0 - frozen);
+            // The cloud deck is its own shell; the ground gets its shadow: step up to cloud height
+            // along the sun ray. On the night side look straight up instead (blocks city lights).
+            vec3 Lb = normalize(uToBody * uLightDir);
+            float ct = dot(nl, Lb);
+            vec3 upC = normalize(nl + Lb * (uCloudH / max(ct, 0.18)));
+            cloud = cloudAt(ct > 0.02 ? upC : nl) * (1.0 - 0.8 * boil);
         }
         if (uHasNight > 0.5) {
-            // city lights on the night side (fade across the terminator, hidden by clouds)
-            vec3 lights = texture(uNightTex, uv).rgb;
-            emit += lights * vec3(1.0, 0.85, 0.6) * 0.8 * uCityLights * (1.0 - boil) *
-                    (1.0 - smoothstep(-0.15, 0.05, ndl)) * (1.0 - 0.7 * clouds);
+            // City lights (apsides): cut away the map's dark base with a threshold on luminance,
+            // keep the lamps linear and their hue intact, dim them under cloud.
+            float night = smoothstep(0.12, -0.18, ndl);
+            vec3 nt = sphereTex(uNightTex, uv).rgb;
+            float lum = dot(nt, vec3(0.2126, 0.7152, 0.0722));
+            float gain = smoothstep(0.05, 0.24, lum) * 2.6;
+            emit += nt * gain * night * (1.0 - cloud * 0.85) * uCityLights * (1.0 - boil);
         }
         float h = fbm(P * 2.5, 4);
         float cr = 1.0 - smoothstep(0.0, 0.05, abs(h - 0.5));
@@ -753,8 +983,30 @@ void main() {
     float sh = shadowFactor(vRel);
     float diff = smoothstep(-0.05, 0.25, ndl) * max(ndl, 0.0) * 0.9 + smoothstep(-0.1, 0.1, ndl) * 0.1;
     vec3 Hh = normalize(uLightDir + V);
-    vec3 col = base * uLightCol * diff * sh + base * uAmbient;
-    col += uLightCol * sh * spec * pow(max(dot(N, Hh), 0.0), 60.0) * 0.6 * step(0.0, ndl);
+    vec3 col = base * uLightCol * diff * sh * (1.0 - 0.62 * cloud) + base * uAmbient;
+    if (uWeather == 1) {
+        // Water is not plastic (apsides): dark body (~6% albedo; the blue from orbit is the air in
+        // front, which the atmosphere pass adds), Cox-Munk sunglint whose width follows a patchy
+        // wind, and Fresnel sky reflection towards grazing angles.
+        float wet = water * (1.0 - cloud);
+        float sunUp = smoothstep(-0.02, 0.10, ndl);
+        float ndv = max(dot(N, V), 0.0);
+        vec3 deep = mix(base * 0.42, vec3(0.010, 0.035, 0.075), 0.35);
+        col = mix(col, deep * uLightCol * diff * sh + deep * uAmbient, wet);
+        float wind = 3.0 + 9.0 * noise(nl * 9.0 + uCloudSeed * 0.1);   // m/s
+        float sig2 = 0.003 + 0.00512 * wind;
+        float ch = max(dot(N, Hh), 1e-3);
+        float tan2 = (1.0 - ch * ch) / (ch * ch);
+        float slope = exp(-tan2 / sig2) / (3.14159265 * sig2 * ch * ch * ch * ch);
+        float vh = max(dot(V, Hh), 0.0);
+        float F = 0.02 + 0.98 * pow(1.0 - vh, 5.0);
+        float glint = F * slope / (4.0 * max(ndv, 0.05)) * max(ndl, 0.0);
+        col += uLightCol * sh * vec3(1.0, 0.96, 0.88) * glint * 4.5 * wet * sunUp;
+        float Fv = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
+        col += uLightCol * sh * vec3(0.32, 0.45, 0.62) * Fv * 0.55 * wet * sunUp;
+    } else {
+        col += uLightCol * sh * spec * pow(max(dot(N, Hh), 0.0), 60.0) * 0.6 * step(0.0, ndl);
+    }
     if (uHasAtm > 0.5) {
         float fres = pow(1.0 - max(dot(N, V), 0.0), 3.0);
         col += uAtm * uLightCol * fres * smoothstep(-0.3, 0.4, ndl) * 0.9 * sh;
@@ -778,16 +1030,24 @@ void main() {
     vec3 N = normalize(vN);
     vec3 V = normalize(-vRel);
     float mu = max(dot(N, V), 0.0);
-    float limb = 0.35 + 0.65 * pow(mu, 0.6);
+    // Limb darkening is stronger in blue than in red, so the edge is darker and warmer, as on
+    // the real Sun (approximate power-law fits per channel).
+    vec3 limb = vec3(0.30 + 0.70 * pow(mu, 0.45), 0.22 + 0.78 * pow(mu, 0.55), 0.14 + 0.86 * pow(mu, 0.75));
     vec3 nl = normalize(vLocal);
     float g = fbm(nl * 40.0 + vec3(uTime * 0.05, uSeed, 0.0), 4);
     float pattern;
     if (uTexMode == 1) {
-        float x = atan(nl.y, nl.x) / (2.0 * PI);
-        float ua = fract(x + 0.5), ub = fract(x) + 0.5;
-        vec2 uv = vec2(fwidth(ua) <= fwidth(ub) + 1e-6 ? ua : ub, 0.5 - asin(clamp(nl.z, -1.0, 1.0)) / PI);
-        // use the map's brightness pattern (granulation, faculae, spots), coloured by temperature
-        pattern = dot(texture(uTex, uv).rgb, vec3(0.3, 0.5, 0.2)) * 1.6 * (0.92 + 0.16 * g);
+        // same seam-free lookup as the planet shader (analytic derivatives + textureGrad)
+        vec2 uv = vec2(fract(atan(nl.y, nl.x) / (2.0 * PI) + 0.5), 0.5 - asin(clamp(nl.z, -1.0, 1.0)) / PI);
+        vec3 nx = dFdx(nl), ny = dFdy(nl);
+        float ku = 1.0 / (2.0 * PI * max(nl.x * nl.x + nl.y * nl.y, 1e-6));
+        float kv = -1.0 / (PI * sqrt(max(1.0 - nl.z * nl.z, 1e-6)));
+        vec2 dx = vec2((nl.x * nx.y - nl.y * nx.x) * ku, nx.z * kv);
+        vec2 dy = vec2((nl.x * ny.y - nl.y * ny.x) * ku, ny.z * kv);
+        // Use the map only as a subtle pattern (granulation, faculae), coloured by temperature: its
+        // full contrast (half to 1.7x its mean of 0.43) made grey blotches. Keep 30% of it.
+        float lum = dot(textureGrad(uTex, uv, dx, dy).rgb, vec3(0.3, 0.5, 0.2)) / 0.43;
+        pattern = mix(1.0, lum, 0.3) * (0.95 + 0.1 * g);
     } else {
         float spots = smoothstep(0.72, 0.8, fbm(nl * 4.0 + vec3(uSeed), 4));
         pattern = (0.85 + 0.3 * g) * (1.0 - 0.6 * spots);
@@ -823,9 +1083,9 @@ vec2 sph(vec3 o, vec3 d, float R) {          // ray-sphere (centred at origin) e
 }
 void main() {
     vec3 d = normalize(vRel);
-    // draw each pixel once: front faces from outside, back faces from inside
-    float facing = dot(normalize(vN), d);
-    if ((uInside < 0.5 && facing > 0.0) || (uInside > 0.5 && facing < 0.0)) discard;
+    // Each pixel is shaded once: the renderer culls the shell's far side from outside and its
+    // near side from inside. (Guessing the side from the interpolated normal let both sides
+    // through at the silhouette, doubling the glow in flickering pixels along the limb.)
     vec3 o = -uCenter / uPlanetR;
     vec2 ta = sph(o, d, uTop);
     if (ta.y <= 0.0 || ta.x > ta.y) discard;
@@ -871,6 +1131,150 @@ void main() {
     vec3 inscatter = uLightCol * (sumR * uBetaR * phR + sumM * uBetaM * uMieCol * phM) * PI;
     vec3 T = exp(-betaE * odCam);
     frag = vec4(inscatter, dot(T, vec3(1.0 / 3.0)));
+}
+)";
+
+// ---------------------------------------------------------------------------- stellar corona
+// From apsides: a camera-facing glow around a nearby star, so it blooms and throws rays instead
+// of ending abruptly at its own limb. Depth-tested at the star's distance, so a planet or moon in
+// front hides it (and a total eclipse shows the corona around the Moon). Generalised here to any
+// star: tinted by its temperature and scaled by how bright it is from the camera.
+inline const std::string coronaVS = R"(
+uniform vec3 uCenter, uRight, uUp;
+uniform float uHalf;
+uniform mat4 uViewProj;
+out vec2 vUV;
+void main() {
+    vec2 c = vec2((gl_VertexID & 1) == 0 ? -1.0 : 1.0, (gl_VertexID & 2) == 0 ? -1.0 : 1.0);
+    gl_Position = uViewProj * vec4(uCenter + (uRight * c.x + uUp * c.y) * uHalf, 1.0);
+    vUV = c;
+}
+)";
+inline const std::string coronaFS = R"(
+in vec2 vUV;
+out vec4 frag;
+uniform float uTime;
+uniform float uDiskFrac;      // where the photosphere ends within the billboard
+uniform vec3 uInner, uOuter;  // white-hot near the limb, warmer further out
+uniform float uIntensity;
+void main() {
+    float r = length(vUV);
+    if (r > 1.0) discard;
+    float x = max(r - uDiskFrac, 0.0) / max(1.0 - uDiskFrac, 1e-3);
+    float glow = 0.60 * pow(1.0 - x, 2.7) + 0.44 * exp(-x * 3.3);
+    float ang = atan(vUV.y, vUV.x);
+    // Rays: about a third of apsides' strength and broader (lower powers), so the glow reads as
+    // a soft, slightly streaked halo rather than a spiky starburst.
+    float rays = 0.08 * pow(max(sin(ang *  9.0 + uTime * 0.05), 0.0), 3.0) * exp(-x * 2.1)
+               + 0.05 * pow(max(sin(ang * 17.0 - uTime * 0.031), 0.0), 4.0) * exp(-x * 2.7)
+               + 0.03 * pow(max(sin(ang * 29.0 + uTime * 0.019), 0.0), 5.0) * exp(-x * 3.2);
+    float a = clamp(glow + rays, 0.0, 1.0);
+    vec3 c = mix(uInner, uOuter, pow(x, 0.60));
+    frag = vec4(c * a * a * uIntensity, 1.0);   // apsides: (c*a, a) blended SRC_ALPHA, ONE
+}
+)";
+
+// ---------------------------------------------------------------------------- Earth's cloud deck
+// From apsides: a translucent shell ~10 km above the ground (sphereVS, body-fixed vLocal), so it
+// has parallax against the surface and stands clear of it at the limb.
+inline const std::string cloudFS = R"(
+in vec3 vLocal;
+in vec3 vN;
+in vec3 vRel;
+out vec4 frag;
+uniform vec3 uLightDir, uLightCol;
+uniform float uFade;            // clouds vanish if the oceans boil away
+void main() {
+    float c = cloudAt(normalize(vLocal)) * uFade;
+    if (c < 0.012) discard;
+    vec3 n = normalize(vN);
+    float ndl = dot(n, uLightDir);
+    float wrap = clamp((ndl + 0.05) / 1.05, 0.0, 1.0);
+    // no night-side floor: like the ground, the clouds are dark where the Sun does not reach
+    float lit = max(ndl, 0.0) * wrap;
+    // a cloud seen edge-on is optically thicker: the deck reads as a layer above the limb
+    vec3 V = normalize(-vRel);
+    float edge = 1.0 + 1.6 * pow(1.0 - max(dot(n, V), 0.0), 3.0);
+    frag = vec4(vec3(1.0, 0.99, 0.98) * uLightCol * lit, clamp(c * 0.90 * edge, 0.0, 1.0));
+}
+)";
+
+// ---------------------------------------------------------------------------- aurora
+// From apsides: an emissive shell from 80 to 400 km, marched with 20 jittered samples. The oval
+// sits on the real geomagnetic axis (9.3 deg from the spin axis, towards 72.7 W) at magnetic
+// colatitude ~21 deg, curtains drift in magnetic longitude, and the colours are the emission
+// lines: N2+ violet (~95 km), O 557.7 nm green (~120 km), O 630 nm red (200-400 km). Washed out
+// on the day side. Converted to ourverse's conventions: works in planet radii (o = camera), and
+// the body frame has x at Greenwich and y at 90 E (apsides: x at 180, y at 90 W), which flips the
+// sign of MAG_AXIS's x and y.
+inline const std::string auroraFS = R"(
+in vec3 vLocal;
+in vec3 vN;
+in vec3 vRel;
+out vec4 frag;
+uniform vec3 uCenter;           // camera-relative planet centre (world units)
+uniform float uPlanetR;         // planet radius (world units)
+uniform float uRi, uRo;         // shell radii in planet radii
+uniform float uKmPerR;          // kilometres per planet radius
+uniform vec3 uSunDir;
+uniform mat3 uToBody;           // world -> Earth-fixed
+uniform float uTime, uIntensity, uInside;
+const int SAMPLES = 20;
+const vec3 MAG_AXIS = vec3(0.0481, -0.1543, 0.9869);   // geomagnetic north, ourverse body frame
+vec2 sph(vec3 o, vec3 d, float R) {
+    float b = dot(o, d), c = dot(o, o) - R * R, h = b * b - c;
+    if (h < 0.0) return vec2(1e9, -1e9);
+    h = sqrt(h);
+    return vec2(-b - h, -b + h);
+}
+void main() {
+    vec3 V = normalize(vRel);
+    // one layer per pixel: the renderer culls the shell's far (outside) or near (inside) side
+    vec3 o = -uCenter / uPlanetR;
+    vec2 to = sph(o, V, uRo);
+    if (to.y <= 0.0 || to.x > to.y) discard;
+    float o0 = max(to.x, 0.0), o1 = to.y;
+    vec2 tp = sph(o, V, 1.0);
+    if (tp.x > 0.0 && tp.x < o1) o1 = tp.x;
+    if (o1 <= o0) discard;
+    float jit = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+    float seg = (o1 - o0) / float(SAMPLES);
+    vec3 e1 = normalize(cross(MAG_AXIS, vec3(0.0, 0.0, 1.0)));
+    vec3 e2 = cross(MAG_AXIS, e1);
+    vec3 acc = vec3(0.0);
+    for (int i = 0; i < SAMPLES; ++i) {
+        vec3 P = o + V * (o0 + seg * (float(i) + jit));
+        float len = length(P);
+        if (len < uRi || len > uRo) continue;
+        vec3 dirW = P / len;
+        float altKm = (len - 1.0) * uKmPerR;
+        vec3 dirB = uToBody * dirW;
+        float c = dot(dirB, MAG_AXIS);
+        float colat = degrees(acos(clamp(abs(c), 0.0, 1.0)));   // 0 at the pole
+        float mlon = atan(dot(dirB, e2), dot(dirB, e1));
+        float t = uTime;
+        float curtain = 0.55 + 0.17 * sin(mlon *  6.0 + t * 0.21)
+                             + 0.13 * sin(mlon * 11.0 - t * 0.13)
+                             + 0.10 * sin(mlon * 19.0 + t * 0.075)
+                             + 0.08 * sin(mlon * 31.0 - t * 0.048)
+                             + 0.06 * sin(mlon * 47.0 + t * 0.031);
+        curtain = clamp(curtain, 0.0, 1.2);
+        float wob = 1.5 * sin(mlon * 3.0 + t * 0.05) + 0.7 * sin(mlon * 5.0 - t * 0.03);
+        float oval = exp(-pow((colat - (21.0 + wob)) / 2.4, 2.0));
+        float violet = exp(-pow((altKm -  96.0) / 16.0, 2.0));   // N2+, ~95 km
+        float green  = exp(-pow((altKm - 120.0) / 42.0, 2.0));   // O 557.7 nm
+        float red    = exp(-pow((altKm - 265.0) / 75.0, 2.0));   // O 630 nm
+        vec3 col = vec3(0.22, 1.00, 0.52) * green + vec3(1.00, 0.14, 0.28) * red * 0.09
+                 + vec3(0.45, 0.35, 1.00) * violet * 0.05;
+        float night = smoothstep(0.18, -0.12, dot(dirW, uSunDir));
+        acc += col * oval * curtain * night * seg;
+    }
+    vec3 outCol = acc * uIntensity / (uRo - uRi);
+    // grazing rays cross far more air: roll off on luminance so the limb keeps its green
+    float pk = max(max(outCol.r, outCol.g), outCol.b);
+    outCol /= (1.0 + 0.85 * pk);
+    if (dot(outCol, vec3(1.0)) < 0.002) discard;
+    frag = vec4(outCol, 1.0);
 }
 )";
 

@@ -3,6 +3,8 @@
 #include "galaxymodel.h"
 #include <iostream>
 #include <cstdlib>
+#include <cstdio>
+#include <random>
 
 bool ViewInfo::project(const dvec3& world, vec2& out) const {
     dvec3 rel = world - camWorld;
@@ -26,7 +28,17 @@ bool Renderer::init(int w, int h) {
     compSh_.id = compileProgram(fullscreenVS, compositeFS, "composite");
     bgSh_.id = compileProgram(fullscreenVS, C + backgroundFS, "background");
     toneSh_.id = compileProgram(fullscreenVS, tonemapCommon + tonemapFS, "tonemap");
-    planetSh_.id = compileProgram(sphereVS, C + planetFS, "planet");
+    planetSh_.id = compileProgram(sphereVS, C + weather + planetFS, "planet");
+    cloudSh_.id = compileProgram(sphereVS, weather + cloudFS, "cloud deck");
+    auroraSh_.id = compileProgram(sphereVS, auroraFS, "aurora");
+    coronaSh_.id = compileProgram(coronaVS, coronaFS, "corona");
+    {   // a fresh sky every run, as in apsides
+        std::random_device rd;
+        std::mt19937 gen(rd());
+        std::uniform_real_distribution<float> d(0.f, 512.f);
+        cloudSeed_ = vec3(d(gen), d(gen), d(gen));
+        std::printf("Cloud seed: %.2f %.2f %.2f\n", cloudSeed_.x, cloudSeed_.y, cloudSeed_.z);
+    }
     sunSh_.id = compileProgram(sphereVS, C + starSurfaceFS, "star surface");
     ringSh_.id = compileProgram(ringVS, C + ringFS, "ring");
     lineSh_.id = compileProgram(lineVS, lineFS, "lines");
@@ -72,7 +84,7 @@ bool Renderer::init(int w, int h) {
     glGenVertexArrays(1, &emptyVao_);
     // sphere mesh
     {
-        const int SL = 64, ST = 32;
+        const int SL = 256, ST = 128;   // fine enough that a close Earth limb shows no facets
         std::vector<float> v;
         std::vector<unsigned> idx;
         for (int i = 0; i <= ST; ++i) {
@@ -182,6 +194,7 @@ void Renderer::drawLines(const std::vector<vec3>& pts, GLenum mode, const vec4& 
 // ---------------------------------------------------------------------------- main entry
 void Renderer::render(Universe& u, const ViewInfo& v, const RenderSettings& s, const std::vector<uint64_t>& active) {
     realTime_ += 1.0f / 60.0f;
+    tex_.pump();   // swap in any large surface maps that finished decoding
     glBindFramebuffer(GL_FRAMEBUFFER, hdr_.fbo);
     glViewport(0, 0, w_, h_);
     glClearColor(0, 0, 0, 1);
@@ -192,7 +205,7 @@ void Renderer::render(Universe& u, const ViewInfo& v, const RenderSettings& s, c
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
 
-    static int dbg = getenv("OURVERSE_SKIP") ? atoi(getenv("OURVERSE_SKIP")) : 0;
+    dbg = getenv("OURVERSE_SKIP") ? atoi(getenv("OURVERSE_SKIP")) : 0;
     // 1. opaque bodies
     if (!(dbg & 1)) drawSystems(u, v, s, active);
 
@@ -208,6 +221,7 @@ void Renderer::render(Universe& u, const ViewInfo& v, const RenderSettings& s, c
         if (rayIdx > 0) drawGlow(u, v, s, rayIdx);
     }
     if (!(dbg & 16)) drawStars(u, v, s, active);
+    drawCoronas(u, v, active);
 
     // 3. rings, orbits, belts (alpha blended)
     drawSystemOverlays(u, v, s, active);
@@ -302,7 +316,8 @@ void Renderer::postProcess(const RenderSettings& s, GLuint sceneTex) {
         adaptSh_.set("uPrev", 1);
         adaptSh_.set("uLod", 8.0f);                // 256 -> 1x1
         adaptSh_.set("uDt", s.dt);
-        adaptSh_.set("uKey", 0.25f);               // only bright scenes (avg > key) are dimmed
+        adaptSh_.set("uKey", 0.45f);               // only very bright scenes (avg > key) are dimmed;
+                                                   // a screen of sunlit cloud keeps its white
         adaptSh_.set("uMinExp", 0.04f);
         adaptSh_.set("uMaxExp", 1.0f);
         adaptSh_.set("uSpeed", 1.5f);
@@ -553,6 +568,10 @@ void Renderer::drawGlow(Universe& u, const ViewInfo& v, const RenderSettings& s,
 }
 
 // ---------------------------------------------------------------------------- stars
+// Glare and corona belong to a star too small to resolve; once its disc is large on screen they
+// would wash over it, so they fade with the disc's apparent radius in pixels.
+static float resolvedFade(double discPx) { return (float)(1.0 / (1.0 + std::pow(discPx / 40.0, 1.5))); }
+
 // Typical geometric albedos (Solar System values for the corresponding kinds of world).
 static double geometricAlbedo(PlanetType t) {
     switch (t) {
@@ -729,9 +748,31 @@ void Renderer::drawStars(Universe& u, const ViewInfo& v, const RenderSettings& s
         StarState st = u.starState(sys->star);
         if (st.L <= 0) continue;
         dvec3 rel = u.starWorld(sys->star) - v.camWorld;
-        double px = st.R * U::RSUN / glm::length(rel) * v.focalPx;
+        double ds = glm::length(rel);
+        double px = st.R * U::RSUN / ds * v.focalPx;
         if (px < 1.0) continue;
-        glare.push_back({(float)rel.x, (float)rel.y, (float)rel.z, (float)(st.L * 0.02), (float)st.T, 0, 0, 0});
+        // The glare is drawn without a depth test (it spreads beyond the disc), so check here
+        // whether planets or moons nearer than the star cover it: fade by the hidden fraction.
+        double rs = st.R * U::RSUN / ds;                 // star's angular radius
+        double visible = 1.0;
+        for (uint64_t k2 : active) {
+            System* s2 = u.system(k2);
+            if (!s2) continue;
+            for (size_t b = 0; b < s2->bodies.size() && visible > 0; ++b) {
+                if (!u.bodyExists(*s2, (int)b)) continue;
+                dvec3 br = u.bodyWorld(*s2, (int)b) - v.camWorld;
+                double db = glm::length(br);
+                double R = s2->bodies[b].radius;
+                if (db >= ds || db <= R) continue;           // behind the star, or camera inside
+                double rb = std::asin(R / db);               // body's angular radius
+                double sep = std::acos(clampd(glm::dot(br / db, rel / ds), -1.0, 1.0));
+                double overlap = clampd((rb + rs - sep) / (2.0 * std::min(rb, rs)), 0.0, 1.0);
+                double maxCover = std::min(1.0, (rb * rb) / (rs * rs));   // a small body only dims
+                visible *= 1.0 - overlap * maxCover;
+            }
+        }
+        if (visible <= 0.001) continue;
+        glare.push_back({(float)rel.x, (float)rel.y, (float)rel.z, (float)(st.L * 0.02 * visible * resolvedFade(px)), (float)st.T, 0, 0, 0});
     }
     if (!glare.empty()) {
         glDisable(GL_DEPTH_TEST);
@@ -745,6 +786,63 @@ void Renderer::drawStars(Universe& u, const ViewInfo& v, const RenderSettings& s
     }
 }
 
+// Translucent shells (cloud deck, atmosphere, aurora) must cover each pixel exactly once:
+// from outside draw the near (front, counter-clockwise) side, from inside the far side.
+static void drawShell(GLuint vao, int count, bool inside) {
+    glEnable(GL_CULL_FACE);
+    glCullFace(inside ? GL_FRONT : GL_BACK);
+    glBindVertexArray(vao);
+    glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_INT, nullptr);
+    glDisable(GL_CULL_FACE);
+}
+
+// ---------------------------------------------------------------------------- coronas
+// Corona brightness follows the flux the camera receives, gently (the Sun at 1 AU = 2.5), and is
+// capped close in so the glow never outshines the photosphere.
+static float coronaIntensity(const StarState& st, double distPc) {
+    double dAU = distPc / U::AU;
+    double flux = st.L / std::max(dAU * dAU, 1e-12);
+    float inten = (float)(2.5 * clampd(std::pow(flux, 0.2), 0.08, 2.0));
+    if (st.phase == Phase::Supernova) inten *= 4.0f;
+    if (st.phase == Phase::WhiteDwarf || st.phase == Phase::BlackDwarf) inten *= 0.4f;
+    return inten;
+}
+void Renderer::drawCoronas(Universe& u, const ViewInfo& v, const std::vector<uint64_t>& active) {
+    for (uint64_t key : active) {
+        System* sys = u.system(key);
+        if (!sys) continue;
+        StarState st = u.starState(sys->star);
+        if (st.L <= 0 || st.phase == Phase::Unborn || st.phase == Phase::BlackHole || st.phase == Phase::NeutronStar) continue;
+        dvec3 rel = u.starWorld(sys->star) - v.camWorld;
+        double d = glm::length(rel);
+        double R = st.R * U::RSUN;
+        if (d <= R * 1.05) continue;
+        // Brightness follows the flux the camera receives, gently (the Sun at 1 AU = 2.5), and so
+        // does the glow's angular size: ~5 deg half-width from Earth, ~2 deg from Jupiter, never
+        // below apsides' ~0.37 deg, so from Neptune the Sun is still a blazing point.
+        double dAU = d / U::AU;
+        double flux = st.L / std::max(dAU * dAU, 1e-12);
+        double half = std::max(R * 5.6, d * (0.0065 + 0.085 * clampd(std::pow(flux, 0.3), 0.0, 2.5)));
+        float inten = coronaIntensity(st, d) * resolvedFade(R / d * v.focalPx);
+        vec3 col = stellar::blackbody(std::max(st.T, 1500.0));
+        col /= std::max(std::max(col.r, col.g), col.b);
+        coronaSh_.use();
+        coronaSh_.set("uViewProj", v.viewProj);
+        coronaSh_.set("uCenter", vec3(rel));
+        coronaSh_.set("uRight", vec3(v.right()));
+        coronaSh_.set("uUp", vec3(v.up()));
+        coronaSh_.set("uHalf", (float)half);
+        coronaSh_.set("uDiskFrac", (float)std::min(R / half, 0.95));
+        coronaSh_.set("uTime", realTime_);
+        coronaSh_.set("uInner", glm::mix(vec3(1.0f, 0.99f, 0.95f), col, 0.25f));
+        coronaSh_.set("uOuter", glm::mix(vec3(1.0f, 0.68f, 0.34f), col, 0.5f));
+        coronaSh_.set("uIntensity", inten);
+        glBlendFunc(GL_ONE, GL_ONE);
+        glBindVertexArray(emptyVao_);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
+}
+
 // ---------------------------------------------------------------------------- planetary systems
 static dmat3 frameFromAxis(const dvec3& n) {
     dvec3 a = std::abs(n.z) < 0.9 ? dvec3(0, 0, 1) : dvec3(1, 0, 0);
@@ -752,22 +850,37 @@ static dmat3 frameFromAxis(const dvec3& n) {
     return dmat3(x, glm::cross(n, x), n);
 }
 
+// Simulated seconds for the weather. Wrapped on a multiple of both the 2-day advection phase and the
+// 4.5-day cyclone life (their least common multiple is 18 days), so float precision holds forever.
+static float cloudTime(const Universe& u) {
+    const double period = 1555200.0 * 64.0;
+    double s = std::fmod(u.time.j2000 * U::YEAR_S, period);
+    if (s < 0) s += period;
+    return (float)s;
+}
+
 // Real surface maps exist for the Solar System's planets, the Moon and the Sun (data/textures).
-Renderer::BodyTextures Renderer::texturesFor(const Universe& u, const System& sys, const Body& b) {
+// Maps come in up to three resolutions (8k_/4k_/2k_ prefixes); TextureCache::best shows the 2k one
+// at once and swaps in the largest when its background decode finishes.
+Renderer::BodyTextures Renderer::texturesFor(const Universe& u, const System& sys, const Body& b, bool wantRelief) {
     BodyTextures t;
     if (sys.star.catalogIdx != 0 || !b.real) return t;
     const std::string dir = u.opt.dataDir + "/textures/";
+    using F = TextureCache::Fmt;
     std::string n = toLower(b.name);
     if (n == "earth") {
-        t.day = tex_.get(dir + "earth_daymap.jpg", true);
-        t.night = tex_.get(dir + "earth_nightmap.jpg", true);
-        t.clouds = tex_.get(dir + "earth_clouds.jpg", false);
+        t.earth = true;
+        t.day = tex_.best(dir, "earth_daymap.jpg", F::Srgb);
+        t.night = tex_.best(dir, "earth_nightmap.jpg", F::Srgb);
+        t.spec = tex_.best(dir, "earth_specular_map.png", F::Single);
+        // the 8k relief map costs ~135 MB of video memory: only fetch it once Earth is big on screen
+        if (wantRelief) t.norm = tex_.best(dir, "earth_normal_map.png", F::Linear);
     } else if (n == "venus") {
-        t.day = tex_.get(dir + "venus_atmosphere.jpg", true);   // what you see from space: clouds
+        t.day = tex_.best(dir, "venus_atmosphere.jpg", F::Srgb);   // what you see from space: clouds
     } else if (n == "mercury" || n == "moon" || n == "mars" || n == "jupiter" || n == "saturn" || n == "uranus" || n == "neptune") {
-        t.day = tex_.get(dir + n + ".jpg", true);
+        t.day = tex_.best(dir, n + ".jpg", F::Srgb);
     }
-    if (n == "saturn") t.ring = tex_.get(dir + "saturn_ring_alpha.png", true);
+    if (n == "saturn") t.ring = tex_.best(dir, "saturn_ring_alpha.png", F::SrgbAlpha);
     return t;
 }
 
@@ -841,14 +954,17 @@ void Renderer::drawSystems(Universe& u, const ViewInfo& v, const RenderSettings&
                 sunSh_.set("uSpin", mat3(frameFromAxis(dvec3(0, 0, 1))));
                 vec3 c = stellar::blackbody(st.T);
                 c /= std::max(std::max(c.r, c.g), c.b);
-                float inten = st.phase == Phase::BlackHole ? 0.0f : (st.phase == Phase::Supernova ? 200.0f : 3.5f);
+                // the photosphere is always the brightest thing in view: well above its own corona
+                float inten = st.phase == Phase::BlackHole ? 0.0f
+                            : (st.phase == Phase::Supernova ? 200.0f
+                               : std::max(4.0f, 3.0f * coronaIntensity(st, glm::length(rel)) * resolvedFade(px)));
                 if (st.phase == Phase::BlackDwarf) inten = 0.02f;
                 sunSh_.set("uColor", c);
                 sunSh_.set("uIntensity", inten);
                 sunSh_.set("uTime", realTime_);
                 sunSh_.set("uSeed", (float)(sys->star.seed % 100));
                 GLuint sunTex = sys->star.catalogIdx == 0 && st.phase == Phase::MainSequence
-                                    ? tex_.get(u.opt.dataDir + "/textures/sun.jpg", true) : 0;
+                                    ? tex_.best(u.opt.dataDir + "/textures/", "sun.jpg", TextureCache::Fmt::Srgb) : 0;
                 sunSh_.set("uTexMode", sunTex ? 1 : 0);
                 sunSh_.set("uTex", 0);
                 glActiveTexture(GL_TEXTURE0);
@@ -878,16 +994,28 @@ void Renderer::drawSystems(Universe& u, const ViewInfo& v, const RenderSettings&
             float li = (float)clampd(1.25 * std::pow(flux, 0.3), 0.0, 6.0);
             dmat3 spin = bodySpin(u, *sys, (int)b, bp);
             // surface maps
-            BodyTextures bt = texturesFor(u, *sys, body);
+            BodyTextures bt = texturesFor(u, *sys, body, px > 100.0);
             planetSh_.set("uTexMode", bt.day ? 1 : 0);
             planetSh_.set("uHasNight", bt.night ? 1.0f : 0.0f);
-            planetSh_.set("uHasClouds", bt.clouds ? 1.0f : 0.0f);
             double year = 2000.0 + u.time.j2000;
             planetSh_.set("uCityLights", (float)smoothstepd(1880.0, 1990.0, year));
-            planetSh_.set("uCloudShift", (float)std::fmod(u.time.j2000 * 0.8, 1.0));
-            planetSh_.set("uDayTex", 0); planetSh_.set("uNightTex", 1); planetSh_.set("uCloudTex", 2); planetSh_.set("uRingTex", 3);
-            GLuint tx[4] = {bt.day, bt.night, bt.clouds, bt.ring};
-            for (int k = 0; k < 4; ++k) { glActiveTexture(GL_TEXTURE0 + k); glBindTexture(GL_TEXTURE_2D, tx[k]); }
+            // Earth (apsides): weather, ocean mask, relief
+            planetSh_.set("uWeather", bt.earth && bt.day ? 1 : 0);
+            // As in apsides, Earth is lit only by the Sun: no ambient fill, so the night side is
+            // dark apart from its city lights. Other bodies keep a faint ambient.
+            planetSh_.set("uAmbient", bt.earth ? 0.0f : 0.012f);
+            planetSh_.set("uHasSpec", bt.spec ? 1.0f : 0.0f);
+            planetSh_.set("uHasNorm", bt.norm ? 1.0f : 0.0f);
+            planetSh_.set("uNormStr", 2.2f);
+            planetSh_.set("uNormY", -1.0f);          // the map's green channel points south
+            planetSh_.set("uToBody", mat3(glm::transpose(spin)));
+            planetSh_.set("uCloudH", (float)(10.0 / body.radiusKm));   // cloud tops ~10 km up
+            planetSh_.set("uCloudSeed", cloudSeed_);
+            planetSh_.set("uCloudT", cloudTime(u));
+            planetSh_.set("uDayTex", 0); planetSh_.set("uNightTex", 1); planetSh_.set("uRingTex", 3);
+            planetSh_.set("uSpecTex", 4); planetSh_.set("uNormTex", 5);
+            GLuint tx[6] = {bt.day, bt.night, 0, bt.ring, bt.spec, bt.norm};
+            for (int k = 0; k < 6; ++k) { glActiveTexture(GL_TEXTURE0 + k); glBindTexture(GL_TEXTURE_2D, tx[k]); }
             glActiveTexture(GL_TEXTURE0);
             // eclipses: up to 4 bodies between this one and the star, nearest in angle first
             double starR = std::max(st.R * U::RSUN, 1e-30);
@@ -964,11 +1092,43 @@ void Renderer::drawSystemOverlays(Universe& u, const ViewInfo& v, const RenderSe
             glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
         }
         double expansion = u.orbitExpansion(*sys);
+        // Earth's cloud deck and aurora (apsides): the deck goes under the atmosphere pass
+        int earthIdx = -1;
+        if (sys->star.catalogIdx == 0)
+            for (size_t b = 0; b < sys->bodies.size(); ++b)
+                if (sys->bodies[b].real && sys->bodies[b].name == "Earth" && u.bodyExists(*sys, (int)b)) earthIdx = (int)b;
+        dmat3 earthSpin(1.0);
+        dvec3 earthRel(0);
+        double earthPx = 0;
+        if (earthIdx >= 0) {
+            const Body& e = sys->bodies[earthIdx];
+            dvec3 ep = u.bodyWorld(*sys, earthIdx);
+            earthRel = ep - v.camWorld;
+            earthPx = e.radius / glm::length(earthRel) * v.focalPx;
+            earthSpin = bodySpin(u, *sys, earthIdx, ep);
+            dvec3 toStar = sp - ep;
+            double dAU = glm::length(toStar) / U::AU;
+            float li = (float)clampd(1.25 * std::pow(st.L / std::max(dAU * dAU, 1e-12), 0.3), 0.0, 6.0);
+            if (earthPx > 3.0 && !(dbg & 32)) {
+                cloudSh_.use();
+                cloudSh_.set("uViewProj", v.viewProj);
+                cloudSh_.set("uCenter", vec3(earthRel));
+                cloudSh_.set("uRadius", (float)(e.radius * (1.0 + 10.0 / e.radiusKm)));
+                cloudSh_.set("uSpin", mat3(earthSpin));
+                cloudSh_.set("uLightDir", vec3(glm::normalize(toStar)));
+                cloudSh_.set("uLightCol", starCol * li);
+                cloudSh_.set("uFade", (float)(1.0 - 0.8 * smoothstepd(340.0, 520.0, u.bodyTeq(*sys, earthIdx))));
+                cloudSh_.set("uCloudSeed", cloudSeed_);
+                cloudSh_.set("uCloudT", cloudTime(u));
+                glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+                drawShell(sphereVao_, sphereCount_, glm::length(earthRel) < e.radius * (1.0 + 10.0 / e.radiusKm));
+            }
+        }
         // atmospheres: dst * transmittance + in-scattered light
         for (size_t b = 0; b < sys->bodies.size(); ++b) {
             const Body& body = sys->bodies[b];
             AtmosphereParams ap = atmosphereFor(body);
-            if (!ap.on || !u.bodyExists(*sys, (int)b)) continue;
+            if (!ap.on || !u.bodyExists(*sys, (int)b) || (dbg & 64)) continue;
             dvec3 bp = u.bodyWorld(*sys, (int)b);
             dvec3 rel = bp - v.camWorld;
             double dist = glm::length(rel);
@@ -993,8 +1153,29 @@ void Renderer::drawSystemOverlays(Universe& u, const ViewInfo& v, const RenderSe
             atmSh_.set("uInside", dist < body.radius * top ? 1.0f : 0.0f);
             atmSh_.set("uPlanetR", (float)body.radius);
             glBlendFunc(GL_ONE, GL_SRC_ALPHA);
-            glBindVertexArray(sphereVao_);
-            glDrawElements(GL_TRIANGLES, sphereCount_, GL_UNSIGNED_INT, nullptr);
+            drawShell(sphereVao_, sphereCount_, dist < body.radius * top);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        }
+        // aurora (apsides): emissive shell 80-400 km over Earth, added on top
+        if (earthIdx >= 0 && earthPx > 20.0 && !(dbg & 128)) {
+            const Body& e = sys->bodies[earthIdx];
+            double ri = 1.0 + 80.0 / e.radiusKm, ro = 1.0 + 400.0 / e.radiusKm;
+            auroraSh_.use();
+            auroraSh_.set("uViewProj", v.viewProj);
+            auroraSh_.set("uCenter", vec3(earthRel));
+            auroraSh_.set("uRadius", (float)(e.radius * ro));          // shell mesh
+            auroraSh_.set("uSpin", mat3(1.0f));
+            auroraSh_.set("uPlanetR", (float)e.radius);
+            auroraSh_.set("uRi", (float)ri);
+            auroraSh_.set("uRo", (float)ro);
+            auroraSh_.set("uKmPerR", (float)e.radiusKm);
+            auroraSh_.set("uSunDir", vec3(glm::normalize(sp - (earthRel + v.camWorld))));
+            auroraSh_.set("uToBody", mat3(glm::transpose(earthSpin)));
+            auroraSh_.set("uTime", realTime_);
+            auroraSh_.set("uIntensity", 4.0f);
+            auroraSh_.set("uInside", glm::length(earthRel) < e.radius * ro ? 1.0f : 0.0f);
+            glBlendFunc(GL_ONE, GL_ONE);
+            drawShell(sphereVao_, sphereCount_, glm::length(earthRel) < e.radius * ro);
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         }
         for (size_t b = 0; b < sys->bodies.size(); ++b) {

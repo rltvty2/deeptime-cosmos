@@ -56,7 +56,8 @@ bool App::init(int argc, char** argv) {
         else if (a == "--density") o.starDensity = std::atof(next().c_str());
         else if (a == "--depth") o.sectorDepth = std::atof(next().c_str());
         else if (a == "--data") o.dataDir = next();
-        else if (a == "--size") { std::string s = next(); std::sscanf(s.c_str(), "%dx%d", &w_, &h_); }
+        else if (a == "--size") { std::string s = next(); std::sscanf(s.c_str(), "%dx%d", &w_, &h_); sizeGiven_ = true; }
+        else if (a == "--windowed") fullscreen_ = false;
         else if (a == "--shot") shotPath_ = next();
         else if (a == "--frames") shotFrames_ = std::atoi(next().c_str());
         else if (a == "--goto") gotoName_ = next();
@@ -64,6 +65,9 @@ bool App::init(int argc, char** argv) {
         else if (a == "--look") lookName_ = next();
         else if (a == "--zoom") zoomGoal_ = std::atof(next().c_str());
         else if (a == "--sunward") sunward_ = true;
+        else if (a == "--nightward") sunward_ = true, nightward_ = true;
+        else if (a == "--series") series_ = std::atoi(next().c_str());
+        else if (a == "--weather-seed") { std::string v = next(); weatherSeed_ = vec3(0); hasWeatherSeed_ = std::sscanf(v.c_str(), "%f,%f,%f", &weatherSeed_.x, &weatherSeed_.y, &weatherSeed_.z) >= 1; }
         else if (a == "--pos-mly") { std::string v = next(); std::sscanf(v.c_str(), "%lf,%lf,%lf", &startPos_.x, &startPos_.y, &startPos_.z); hasStartPos_ = true; }
         else if (a == "--time") startTime_ = std::atof(next().c_str()), hasStartTime_ = true;
         else if (a == "--hidden") hidden_ = true;
@@ -79,11 +83,12 @@ bool App::init(int argc, char** argv) {
         else if (a == "--bloom") rs_.bloomStrength = (float)std::atof(next().c_str());
         else if (a == "--no-aa") { msaaReq_ = 1; fxaaReq_ = false; }
         else if (a == "--help" || a == "-h") {
-            std::cout << "ourverse [--stars N] [--galaxies N] [--density X] [--depth X] [--data DIR] [--size WxH]\n"
+            std::cout << "ourverse [--stars N] [--galaxies N] [--density X] [--depth X] [--data DIR] [--size WxH] [--windowed]\n"
                          "         [--goto NAME] [--look NAME] [--time YEARS_FROM_NOW] [--keys KEYS]\n"
                          "         [--shot FILE.ppm] [--frames N] [--hidden] [--msaa 1|2|4|8] [--fxaa] [--no-aa]\n"
                          "         [--depth X] [--bloom STRENGTH] [--no-bloom] [--no-autoexp] [--no-vsync]\n"
-                         "         [--glare round|cross|jwst|lens|eye|airy] [--zoom F] [--sunward]\n";
+                         "         [--glare round|cross|jwst|lens|eye|airy] [--zoom F] [--sunward]\n"
+                         "         [--weather-seed X,Y,Z]\n";
             return false;
         }
     }
@@ -103,6 +108,8 @@ bool App::init(int argc, char** argv) {
         SDL_DestroyWindow(win_); win_ = nullptr;
     }
     if (!ctx_) { std::cerr << "Could not create an OpenGL 3.3+ context: " << SDL_GetError() << "\n"; return false; }
+    if (hidden_ || sizeGiven_) fullscreen_ = false;
+    if (fullscreen_) SDL_SetWindowFullscreen(win_, SDL_WINDOW_FULLSCREEN_DESKTOP);
     SDL_GL_SetSwapInterval(vsync_ ? 1 : 0);
     glewExperimental = GL_TRUE;
     if (glewInit() != GLEW_OK) { std::cerr << "glewInit failed\n"; return false; }
@@ -113,6 +120,7 @@ bool App::init(int argc, char** argv) {
     u_.init(o);
     r_.init(w_, h_);
     r_.setAntialiasing(msaaReq_, fxaaReq_);
+    if (hasWeatherSeed_) { r_.setCloudSeed(weatherSeed_); std::cout << "Weather seed set from the command line\n"; }
     std::cout << "Anti-aliasing: MSAA " << r_.msaa() << "x (max " << r_.maxSamples() << "x), FXAA " << (r_.fxaa() ? "on" : "off") << "\n";
     ui_.init();
 
@@ -141,8 +149,9 @@ bool App::init(int argc, char** argv) {
                 setAnchor(r);
                 System* s = u_.system(r.sys);
                 dvec3 toStar = glm::normalize(u_.starWorld(s->star) - u_.objectWorld(r));
+                if (nightward_) toStar = -toStar;
                 dvec3 side = glm::normalize(glm::cross(toStar, dvec3(0, 0, 1)));
-                cam_.offset = glm::normalize(toStar + 0.25 * side) * glm::length(cam_.offset);
+                cam_.offset = glm::normalize(toStar + (nightward_ ? 0.05 : 0.25) * side) * glm::length(cam_.offset);
                 cam_.orient = lookRotation(-cam_.offset, dvec3(0, 0, 1));
             }
             gotoObject(r); cam_.flightDur = 0.05;
@@ -159,6 +168,22 @@ bool App::init(int argc, char** argv) {
         if (r.valid()) { select(r); cam_.orient = lookRotation(u_.objectWorld(r) - camWorld(), cam_.orient * dvec3(0, 1, 0)); }
     }
     return true;
+}
+
+void App::toggleFullscreen() {
+    fullscreen_ = !fullscreen_;
+    if (fullscreen_) {
+        SDL_SetWindowFullscreen(win_, SDL_WINDOW_FULLSCREEN_DESKTOP);
+    } else {
+        // back to a centred window at 3/4 of the screen
+        SDL_SetWindowFullscreen(win_, 0);
+        SDL_DisplayMode dm;
+        if (SDL_GetDesktopDisplayMode(SDL_GetWindowDisplayIndex(win_), &dm) == 0)
+            SDL_SetWindowSize(win_, dm.w * 3 / 4, dm.h * 3 / 4);
+        SDL_SetWindowPosition(win_, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+    }
+    SDL_GL_GetDrawableSize(win_, &w_, &h_);
+    r_.resize(w_, h_);
 }
 
 // ---------------------------------------------------------------------------- anchors / selection
@@ -316,7 +341,9 @@ void App::handleKey(const SDL_Keysym& k) {
         }
         break;
     case SDLK_x: setAnchor({}); toast("Camera detached (fixed in space)"); break;
-    case SDLK_o: rs_.orbits = !rs_.orbits; break;
+    case SDLK_o: rs_.orbits = !rs_.orbits; toast(rs_.orbits ? "Orbits on" : "Orbits off"); break;
+    case SDLK_u: showHud_ = !showHud_; if (showHud_) toast("HUD on (U hides it)"); break;
+    case SDLK_F11: toggleFullscreen(); break;
     case SDLK_TAB: showLabels_ = !showLabels_; break;
     case SDLK_i: showInfo_ = !showInfo_; break;
     case SDLK_m: rs_.showGlow = !rs_.showGlow; toast(rs_.showGlow ? "Galactic glow on" : "Galactic glow off"); break;
@@ -327,6 +354,7 @@ void App::handleKey(const SDL_Keysym& k) {
     case SDLK_SEMICOLON: rs_.glowGain /= 1.3f; break;
     case SDLK_QUOTE: rs_.glowGain *= 1.3f; break;
     case SDLK_RETURN: case SDLK_SLASH:
+        if (k.sym == SDLK_RETURN && (k.mod & KMOD_ALT)) { toggleFullscreen(); break; }
         searching_ = true; search_.clear(); sugg_.clear(); suggIdx_ = 0; SDL_StartTextInput(); break;
     default: break;
     }
@@ -366,7 +394,7 @@ void App::handleEvent(const SDL_Event& e) {
         dragged_ = false;
         if (e.button.button == SDL_BUTTON_LEFT) {
             lmb_ = true;
-            if (my_ > h_ - 46 && my_ < h_ - 14) timelineDrag_ = true;
+            if (showHud_ && my_ > h_ - 46 && my_ < h_ - 14) timelineDrag_ = true;
         }
         if (e.button.button == SDL_BUTTON_RIGHT) rmb_ = true;
         break;
@@ -839,7 +867,8 @@ void App::drawHelp() {
         "Click / drag the timeline at the bottom to travel anywhere from 10^-51 to 10^102 years",
         "",
         "[ ]  star magnitude limit   - =  exposure   ; '  galaxy glow   M  glow on/off",
-        "O orbits   Tab labels   I info panel   F1 this help   Esc deselect / quit",
+        "O orbits   U whole HUD   Tab labels   I info panel   F1 this help   Esc deselect / quit",
+        "F11 or Alt+Enter: fullscreen / window",
         "F2 FXAA on/off   F3 MSAA off / 2x / 4x / 8x   F4 bloom on/off   F5 automatic exposure on/off",
         "F6 star glare style: round / four spikes / six spikes (JWST) / lens sunstar / eye glare / Airy rings",
     };
@@ -853,6 +882,23 @@ void App::drawHelp() {
 
 void App::drawUI() {
     ui_.begin(w_, h_);
+    if (!showHud_) {
+        // clean view: only what the user is actively using (search box, help) stays
+        float lh = ui_.lineH();
+        if (searching_) {
+            float bw = 520, bx = (w_ - bw) / 2, by = h_ * 0.25f;
+            ui_.rect(bx, by, bw, lh * (sugg_.size() + 2) + 20, vec4(0.02f, 0.03f, 0.08f, 0.9f));
+            ui_.text(bx + 12, by + 10, "Search: " + search_ + "_", vec4(1, 1, 1, 1));
+            for (size_t i = 0; i < sugg_.size(); ++i) {
+                float yy = by + 10 + lh * (i + 1.4f);
+                if ((int)i == suggIdx_) ui_.rect(bx + 6, yy - 2, bw - 12, lh, vec4(0.3f, 0.45f, 0.8f, 0.5f));
+                ui_.text(bx + 16, yy, sugg_[i].first, vec4(0.85f, 0.9f, 1, 1));
+            }
+        }
+        if (showHelp_) drawHelp();
+        ui_.end();
+        return;
+    }
     if (showLabels_) drawLabels();
     float lh = ui_.lineH();
     // time panel
@@ -922,7 +968,15 @@ void App::run() {
         buildView();
         r_.render(u_, view_, rs_, active_);
         drawUI();
-        if (!shotPath_.empty() && ++frame_ >= shotFrames_) { saveScreenshot(shotPath_); running_ = false; }
+        if (!shotPath_.empty() && ++frame_ >= shotFrames_) {
+            if (series_ > 0) {   // --series N: N consecutive frames, path_000.ppm ...
+                char suffix[16];
+                std::snprintf(suffix, sizeof suffix, "_%03d.ppm", frame_ - shotFrames_);
+                std::string base = shotPath_.size() > 4 ? shotPath_.substr(0, shotPath_.size() - 4) : shotPath_;
+                saveScreenshot(base + suffix);
+                if (frame_ - shotFrames_ + 1 >= series_) running_ = false;
+            } else { saveScreenshot(shotPath_); running_ = false; }
+        }
         SDL_GL_SwapWindow(win_);
     }
 }

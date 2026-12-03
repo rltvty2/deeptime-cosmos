@@ -35,7 +35,7 @@ private:
     // time control
     bool paused_ = false;
     bool logMode_ = false;
-    int rateIdx_ = 5, logIdx_ = 4;
+    int rateIdx_ = 0, logIdx_ = 4;      // start in real time: 1 second per second
     double dir_ = 1;
     // interaction
     ObjRef selected_;
@@ -47,6 +47,10 @@ private:
     std::vector<std::pair<std::string, ObjRef>> sugg_;
     int suggIdx_ = 0;
     bool showHelp_ = false, showLabels_ = true, showInfo_ = true;
+    bool showHud_ = true;               // U: hide every overlay for a clean view
+    bool fullscreen_ = true;            // borderless fullscreen at desktop resolution; F11 / Alt+Enter
+    bool sizeGiven_ = false;
+    void toggleFullscreen();
     std::vector<uint64_t> active_;
     double fps_ = 0, refDist_ = 1;
     std::string toast_;
@@ -80,7 +84,11 @@ private:
     int msaaReq_ = 4;
     bool fxaaReq_ = false, vsync_ = true;
     double zoomGoal_ = 1.0;   // --zoom: scale the --goto viewing distance (testing)
-    bool sunward_ = false;    // --sunward: view the --goto target from its star's side (testing)
+    bool sunward_ = false;
+    int series_ = 0;
+    bool nightward_ = false;  // --nightward: like --sunward but from the far side (star behind the body)          // --series N: save N consecutive frames (testing)
+    bool hasWeatherSeed_ = false;
+    vec3 weatherSeed_{0};     // --weather-seed X[,Y,Z]: the same sky every run    // --sunward: view the --goto target from its star's side (testing)
     double startTime_ = 0;
     dvec3 startPos_{0};
     bool hasStartPos_ = false;
