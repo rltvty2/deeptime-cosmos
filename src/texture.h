@@ -22,6 +22,9 @@ public:
     GLuint best(const std::string& dir, const std::string& name, Fmt fmt);
     // Upload finished background decodes (main thread, GL context current).
     void pump();
+    // Mean linear-light colour of the smallest dir/<prefix>name map (decoded once, not uploaded).
+    // Returns false if there is no such map.
+    bool average(const std::string& dir, const std::string& name, float out[3]);
 private:
     // A background decode. The worker only touches its own Job, so the cache can be destroyed
     // while one is still running (the job is then simply leaked at exit).
@@ -29,5 +32,7 @@ private:
     std::unordered_map<std::string, GLuint> cache_;            // key -> texture (0 = failed / missing)
     std::unordered_map<std::string, std::shared_ptr<Job>> jobs_;
     std::unordered_map<std::string, std::string> bestPath_;     // dir+name -> chosen files "small|large"
+    struct Avg { bool ok = false; float c[3] = {0, 0, 0}; };
+    std::unordered_map<std::string, Avg> avg_;
     GLuint upload(int w, int h, const unsigned char* px, Fmt fmt);
 };

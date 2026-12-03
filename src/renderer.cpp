@@ -214,11 +214,11 @@ void Renderer::render(Universe& u, const ViewInfo& v, const RenderSettings& s, c
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE);
     if (!(dbg & 2)) drawBackground(u, v);
-    int rayIdx = -1;
-    if (s.showGalaxies && !(dbg & 4)) drawGalaxies(u, v, s, rayIdx);
+    std::vector<std::pair<int, float>> volumes;
+    if (s.showGalaxies && !(dbg & 4)) drawGalaxies(u, v, s, volumes);
     if (s.showGlow && !(dbg & 8)) {
         drawGlow(u, v, s, 0);
-        if (rayIdx > 0) drawGlow(u, v, s, rayIdx);
+        for (auto& [gi, fade] : volumes) drawGlow(u, v, s, gi, fade);
     }
     if (!(dbg & 16)) drawStars(u, v, s, active);
     drawCoronas(u, v, active);
@@ -374,7 +374,10 @@ void Renderer::drawBackground(Universe& u, const ViewInfo& v) {
 
 // ---------------------------------------------------------------------------- galaxies
 static float galaxyLimitFor(const ViewInfo& v, const RenderSettings& s) {
-    return s.magLimit + (float)mixd(4.0, 10.0, smoothstepd(2e4, 2e5, glm::length(v.camWorld)));
+    // Inside the Milky Way +4 mag; around the Local Group +6, so the sky between galaxies is not a
+    // haze of background dots; far out (tens of Mpc and beyond) +10, so the cosmic web shows.
+    double dGC = glm::length(v.camWorld);
+    return s.magLimit + (float)(mixd(4.0, 6.0, smoothstepd(2e4, 2e5, dGC)) + 4.0 * smoothstepd(5e6, 5e7, dGC));
 }
 
 void Renderer::galaxyScreen(const Universe& u, const ViewInfo& v, size_t i, float& px, float& bright) const {
@@ -387,7 +390,7 @@ void Renderer::galaxyScreen(const Universe& u, const ViewInfo& v, size_t i, floa
     bright = b < 0.003 ? 0.0f : (float)std::pow(10.0, -0.4 * (mag - lastGalMagLimit));
 }
 
-void Renderer::drawGalaxies(Universe& u, const ViewInfo& v, const RenderSettings& s, int& rayIdx) {
+void Renderer::drawGalaxies(Universe& u, const ViewInfo& v, const RenderSettings& s, std::vector<std::pair<int, float>>& volumes) {
     const size_t N = u.galaxies.size();
     galaxyPx.assign(N, -1.0f);
     galaxyBright.assign(N, 0.0f);
@@ -397,7 +400,8 @@ void Renderer::drawGalaxies(Universe& u, const ViewInfo& v, const RenderSettings
     lastGalMagLimit = galLimit;
     const vec3 camR(v.right()), camU(v.up());
     const double a = u.cosmo.scaleFactor(u.time.cosmic);
-    double bestRay = 1e300;
+    std::vector<int> quadOwner;                         // galaxy index of each quad instance
+    std::vector<std::pair<double, int>> volCand;        // (apparent radius px, index)
 
     // Full CPU treatment: Local Group, real galaxies (labels), and anything near enough to be an image.
     auto cpuGalaxy = [&](size_t i, bool drawPoint) {
@@ -415,10 +419,9 @@ void Renderer::drawGalaxies(Universe& u, const ViewInfo& v, const RenderSettings
         double mag = 4.74 - 2.5 * std::log10(std::max(L, 1e-6)) + 5 * std::log10(std::max(d, 1.0) / 10);
         galaxyBright[i] = (float)std::pow(10.0, -0.4 * (mag - galLimit));
         bool isMW = (i == 0);
-        // galaxies we are inside of / very near are raymarched instead
-        if (!isMW && d < g.radius * 2.5 && g.type != 4 && d < bestRay) { bestRay = d; rayIdx = (int)i; }
+        // large on screen: candidate for a volumetric rendering (the picture fades out)
+        if (!isMW && px > 40.0) volCand.push_back({px, (int)i});
         if (isMW && px > 30) return;
-        if ((int)i == rayIdx) return;
         bool spiral = g.type <= 1;
         vec3 col = glm::mix(vec3(1.0f, 0.85f, 0.65f), vec3(0.65f, 0.75f, 1.0f), (float)clampd(sfr * 0.35 * (spiral || g.type == 4 ? 1 : 0.2), 0, 0.7));
         float qa = (float)smoothstepd(3, 8, px);
@@ -438,6 +441,7 @@ void Renderer::drawGalaxies(Universe& u, const ViewInfo& v, const RenderSettings
                 quads.push_back(vec4(nV, seed));
                 quads.push_back(vec4(col, sb));
                 quads.push_back(vec4((float)sfr, 0.0f, qa, 0.0f));
+                quadOwner.push_back((int)i);
             }
             float br = (g.type == 2 || g.type == 5) ? 1.0f : (g.type == 3 ? 0.45f : 0.28f);
             float bsb = (g.type == 2 || g.type == 5) ? sb * 2.5f : sb * 0.6f;
@@ -447,6 +451,7 @@ void Renderer::drawGalaxies(Universe& u, const ViewInfo& v, const RenderSettings
                 quads.push_back(vec4(camU, seed));
                 quads.push_back(vec4(vec3(1.0f, 0.85f, 0.65f), bsb));
                 quads.push_back(vec4(0.0f, 1.0f, qa, 0.0f));
+                quadOwner.push_back((int)i);
             }
         }
     };
@@ -500,6 +505,15 @@ void Renderer::drawGalaxies(Universe& u, const ViewInfo& v, const RenderSettings
         glBufferData(GL_ARRAY_BUFFER, pts.size() * 4, pts.data(), GL_STREAM_DRAW);
         glDrawArrays(GL_POINTS, 0, (GLsizei)(pts.size() / 7));
     }
+    // The 4 galaxies largest on screen become volumes, fading in from 40 to 80 px radius while
+    // their flat pictures fade out.
+    std::sort(volCand.begin(), volCand.end(), [](auto& a, auto& b) { return a.first > b.first; });
+    volumes.clear();
+    for (size_t k = 0; k < volCand.size() && k < 4; ++k)
+        volumes.push_back({volCand[k].second, (float)smoothstepd(40.0, 80.0, volCand[k].first)});
+    for (size_t q = 0; q < quadOwner.size(); ++q)
+        for (auto& [gi, fade] : volumes)
+            if (gi == quadOwner[q]) quads[q * 5 + 4].z *= 1.0f - fade;
     if (!quads.empty()) {
         galQuadSh_.use();
         galQuadSh_.set("uViewProj", v.viewProj);
@@ -510,10 +524,64 @@ void Renderer::drawGalaxies(Universe& u, const ViewInfo& v, const RenderSettings
     }
 }
 
-void Renderer::drawGlow(Universe& u, const ViewInfo& v, const RenderSettings& s, int gi) {
+// Shape of a galaxy for the volume shader. The Milky Way uses the exact model its procedural stars
+// come from; others are drawn from their type and seed, and well-known galaxies get their traits.
+struct GalaxyShape {
+    float arms = 2, pitch = 0.25f, phase = 0, r0 = 8.0f, sharp = 3, ragged = 0.3f;
+    float diskH = 2.6f, diskZ = 0.3f, innerHole = 0.3f;
+    float bulge = 1.2f, bulgeR = 0.5f, bulgeQ = 0.8f;
+    float bar = 0, barAngle = 0, barLen = 1.6f;
+    float dust = 1, hii = 0.7f, morph = 0, ellQ = 0.7f, irregular = 0;
+};
+static GalaxyShape galaxyShape(const Galaxy& g, int idx, double mwMerge) {
+    GalaxyShape p;
+    if (idx == 0) {   // the Milky Way (keep in sync with galaxymodel.h)
+        p.arms = 4; p.pitch = 0.20944f; p.phase = (float)(U::PI - U::PI / 8); p.r0 = 8.178f; p.sharp = 3; p.ragged = 0;
+        p.innerHole = 1; p.bulge = 1.5f; p.bulgeR = 0.45f; p.bulgeQ = 1; p.bar = 2.2f; p.barAngle = 2.67f; p.barLen = 1.6f;
+        p.dust = 1; p.hii = 0.5f; p.morph = (float)mwMerge; p.ellQ = 0.714f;
+        return p;
+    }
+    Rng r(g.seed ^ 0x6A1A);
+    p.phase = (float)r.uniform(0, 2 * U::PI);
+    p.barAngle = (float)r.uniform(0, U::PI);
+    if (g.type == 0 || g.type == 1) {                       // spirals: Sa (tight, big bulge) .. Sc (open)
+        double u = r.uniform();
+        p.arms = u < 0.55 ? 2.0f : (u < 0.8 ? 3.0f : 4.0f);
+        float open = (float)r.uniform();
+        p.pitch = 0.17f + 0.25f * open;
+        p.bulge = 2.2f - 1.6f * open; p.bulgeR = (float)r.uniform(0.45, 0.7);
+        p.ragged = (float)r.uniform(0.1, 0.7); p.sharp = (float)r.uniform(2.5, 3.5);
+        p.dust = (float)r.uniform(0.7, 1.3); p.hii = (float)r.uniform(0.4, 1.0);
+        if (g.type == 1) { p.bar = (float)r.uniform(1.5, 2.8); p.barLen = (float)r.uniform(1.2, 2.0); p.innerHole = 1; p.arms = 2; }
+    } else if (g.type == 3) {                               // lenticular: disc and bulge, no arms
+        p.arms = 0; p.bulge = 2.5f; p.bulgeR = 0.6f; p.dust = 0.25f; p.hii = 0; p.ragged = 0;
+    } else if (g.type == 2 || g.type == 5) {                // ellipticals and dwarf spheroidals
+        p.morph = 1; p.ellQ = (float)r.uniform(0.55, 0.95); p.hii = 0; p.dust = 0;
+    } else {                                                // irregulars
+        p.irregular = 1; p.arms = 0; p.hii = 1.2f; p.dust = 0.3f;
+    }
+    auto has = [&](const char* k) { return g.name.find(k) != std::string::npos; };
+    if (has("Whirlpool")) { p.arms = 2; p.pitch = 0.33f; p.ragged = 0.12f; p.dust = 1.5f; p.hii = 1.5f; p.bulge = 1.4f; p.sharp = 4.0f; }
+    if (has("(M101)")) { p.arms = 4; p.pitch = 0.45f; p.ragged = 0.55f; p.bulge = 0.4f; p.hii = 1.4f; }
+    if (has("Sombrero")) { p.arms = 0; p.ragged = 0.3f; p.bulge = 3.5f; p.bulgeR = 1.3f; p.bulgeQ = 0.75f;   // continuous dust disc
+                           p.dust = 8.0f; p.diskH = 3.0f; p.diskZ = 0.2f; p.innerHole = 1; p.hii = 0.1f; }
+    if (has("Andromeda")) { p.arms = 2; p.pitch = 0.13f; p.ragged = 0.35f; p.bulge = 2.0f; p.bulgeR = 0.55f; p.dust = 1.3f; p.hii = 0.6f; }
+    if (has("Triangulum")) { p.arms = 2; p.pitch = 0.5f; p.ragged = 0.5f; p.bulge = 0.3f; p.hii = 2.0f; }
+    if (has("Bode")) { p.arms = 2; p.pitch = 0.24f; p.ragged = 0.15f; p.bulge = 2.2f; }
+    if (has("(M83)")) { p.arms = 2; p.pitch = 0.35f; p.bar = 2.2f; p.innerHole = 1; }
+    if (has("NGC 1300")) { p.arms = 2; p.pitch = 0.3f; p.ragged = 0.1f; p.bar = 3.0f; p.barLen = 2.4f; p.innerHole = 1; }
+    if (has("NGC 1365")) { p.arms = 2; p.bar = 2.6f; p.barLen = 2.6f; p.innerHole = 1; }
+    if (has("Black Eye")) { p.dust = 3.0f; p.bulge = 1.8f; }
+    if (has("Needle")) { p.arms = 2; p.pitch = 0.2f; p.bulge = 1.2f; p.dust = 1.6f; }
+    if (has("Cigar")) { p.irregular = 1; p.arms = 0; p.dust = 2.0f; p.hii = 2.0f; }
+    if (has("Large Magellanic")) { p.irregular = 1; p.bar = 1.5f; p.barLen = 1.8f; p.hii = 1.6f; }
+    return p;
+}
+
+void Renderer::drawGlow(Universe& u, const ViewInfo& v, const RenderSettings& s, int gi, float fade) {
     const Galaxy& g = u.galaxies[gi];
     double bright = u.galaxyBrightness(g);
-    if (bright < 0.003) return;
+    if (bright < 0.003 || fade <= 0.0f) return;
     dvec3 center = u.galaxyWorld(g);
     double scale = g.radius / 15000.0;
     dmat3 B;
@@ -523,12 +591,33 @@ void Renderer::drawGlow(Universe& u, const ViewInfo& v, const RenderSettings& s,
     dvec3 local = toLocal * (v.camWorld - center) / (1000.0 * scale);
     if (glm::length(local) > 1e7) return;
 
+    // Only shade the galaxy's part of the screen (its bounding sphere), unless we are inside it.
+    const double boundR = 30000.0 * scale;               // covers the shader's box
+    dvec3 rel = center - v.camWorld;
+    double dist = glm::length(rel);
+    int x0 = 0, y0 = 0, x1 = w_, y1 = h_;
+    if (dist > boundR * 1.05) {
+        dvec3 c = glm::conjugate(v.orient) * rel;        // camera space, looking down -z
+        if (c.z > boundR) return;                         // entirely behind the camera
+        if (-c.z > boundR) {
+            double rpx = std::tan(std::asin(boundR / dist)) * v.focalPx * 1.15 + 2;
+            double cx = w_ * 0.5 + v.focalPx * c.x / -c.z, cy = h_ * 0.5 + v.focalPx * c.y / -c.z;   // y up
+            x0 = (int)std::max(0.0, cx - rpx); x1 = (int)std::min((double)w_, cx + rpx);
+            y0 = (int)std::max(0.0, cy - rpx); y1 = (int)std::min((double)h_, cy + rpx);
+            if (x1 <= x0 || y1 <= y0) return;
+        }
+    }
+    float gs = (float)glow_.w / w_;
+    glEnable(GL_SCISSOR_TEST);
+    glScissor((int)(x0 * gs), (int)(y0 * gs), (int)std::ceil((x1 - x0) * gs) + 1, (int)std::ceil((y1 - y0) * gs) + 1);
+
     glBindFramebuffer(GL_FRAMEBUFFER, glow_.fbo);
     glViewport(0, 0, glow_.w, glow_.h);
     glClearColor(0, 0, 0, 0);
     glClear(GL_COLOR_BUFFER_BIT);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
+    GalaxyShape p = galaxyShape(g, gi, u.milkyWayMergeFactor());
     glowSh_.use();
     glowSh_.set("uDepth", 0.0f);
     glowSh_.set("uCam", vec3(local));
@@ -538,18 +627,26 @@ void Renderer::drawGlow(Universe& u, const ViewInfo& v, const RenderSettings& s,
     glowSh_.set("uFwd", vec3(v.fwd()));
     float ty = (float)std::tan(v.fovY / 2);
     glowSh_.set("uTan", vec2(ty * v.w / v.h, ty));
-    double morph = gi == 0 ? u.milkyWayMergeFactor() : (g.type == 2 || g.type == 5 ? 1.0 : g.type == 3 ? 0.6 : 0.0);
-    glowSh_.set("uMorph", (float)morph);
-    glowSh_.set("uSpiral", g.type <= 1 ? 1.0f : 0.3f);
-    glowSh_.set("uBright", (float)(0.22 * bright * (g.lum / 5e10) / (scale * scale)) * s.glowGain);
+    // external galaxies are seen from outside, where the inside-tuned scale was ~2.5x too dim
+    // compared with their flat pictures
+    float ext = gi == 0 ? 1.0f : 2.5f;
+    glowSh_.set("uBright", (float)(0.22 * bright * (g.lum / 5e10) / (scale * scale)) * s.glowGain * fade * ext);
     glowSh_.set("uSFR", (float)u.galaxySFR(g));
     glowSh_.set("uScale", (float)scale);
-    glowSh_.set("uDust", 1.0f);
     glowSh_.set("uSeed", (float)(g.seed % 1000));
     glowSh_.set("uSteps", 96);
+    glowSh_.set("uArms", p.arms); glowSh_.set("uPitch", p.pitch); glowSh_.set("uArmPhase", p.phase);
+    glowSh_.set("uArmR0", p.r0); glowSh_.set("uArmSharp", p.sharp); glowSh_.set("uRagged", p.ragged);
+    glowSh_.set("uDiskH", p.diskH); glowSh_.set("uDiskZ", p.diskZ); glowSh_.set("uInnerHole", p.innerHole);
+    glowSh_.set("uBulge", p.bulge); glowSh_.set("uBulgeR", p.bulgeR); glowSh_.set("uBulgeQ", p.bulgeQ);
+    glowSh_.set("uBar", p.bar); glowSh_.set("uBarAngle", p.barAngle); glowSh_.set("uBarLen", p.barLen);
+    glowSh_.set("uDust", p.dust); glowSh_.set("uHII", p.hii); glowSh_.set("uMorph", p.morph);
+    glowSh_.set("uEllQ", p.ellQ); glowSh_.set("uIrregular", p.irregular);
+    glowSh_.set("uYoungGain", gi == 0 ? 1.0f : 1.8f);
     glBindVertexArray(emptyVao_);
     glDrawArrays(GL_TRIANGLES, 0, 3);
 
+    glScissor(x0, y0, x1 - x0, y1 - y0);
     glBindFramebuffer(GL_FRAMEBUFFER, hdr_.fbo);
     glViewport(0, 0, w_, h_);
     glEnable(GL_DEPTH_TEST);
@@ -559,12 +656,13 @@ void Renderer::drawGlow(Universe& u, const ViewInfo& v, const RenderSettings& s,
     compSh_.use();
     compSh_.set("uDepth", 0.0f);
     compSh_.set("uGain", (float)mixd(0.3, 1.0, smoothstepd(25.0, 45.0, glm::length(local))));
-    compSh_.set("uGamma", (float)mixd(1.0, 0.8, smoothstepd(25.0, 45.0, glm::length(local))));
+    compSh_.set("uGamma", (float)mixd(1.0, gi == 0 ? 0.8 : 0.9, smoothstepd(25.0, 45.0, glm::length(local))));
     compSh_.set("uTex", 0);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, glow_.color);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glDepthFunc(GL_GREATER);
+    glDisable(GL_SCISSOR_TEST);
 }
 
 // ---------------------------------------------------------------------------- stars
@@ -591,11 +689,19 @@ static double geometricAlbedo(PlanetType t) {
 }
 
 // Average disc colour of a body as seen from afar (clouds whiten Earth-like and cloudy worlds).
-static vec3 reflectorColour(const Body& b) {
+// Disc-averaged colour of a body seen from afar, in linear light: the mean of its real surface
+// map where it has one (equal-area weighted), otherwise of its procedural palette. Cloudy worlds
+// are whitened by their cover (Earth is ~2/3 cloud).
+static vec3 reflectorColour(const Body& b, TextureCache& tex, const std::string& texDir, bool solarSystem) {
     vec3 c = (b.col[0] + b.col[1] + b.col[2]) / 3.0f;
-    if (b.type == PlanetType::Terran || b.type == PlanetType::Ocean) c = glm::mix(c, vec3(0.9f, 0.93f, 1.0f), 0.45f);
-    if (b.type == PlanetType::Venus) c = glm::mix(c, vec3(1.0f, 0.97f, 0.9f), 0.4f);
-    c = glm::pow(glm::max(c, vec3(1e-3f)), vec3(1.0f / 2.2f));   // palette is linear; perceived hue
+    if (solarSystem && b.real) {
+        std::string n = toLower(b.name);
+        std::string map = n == "earth" ? "earth_daymap.jpg" : n == "venus" ? "venus_atmosphere.jpg" : n + ".jpg";
+        float a[3];
+        if (tex.average(texDir, map, a)) c = vec3(a[0], a[1], a[2]);
+    }
+    if (b.type == PlanetType::Terran || b.type == PlanetType::Ocean) c = glm::mix(c, vec3(0.9f, 0.92f, 0.95f), 0.6f);
+    if (b.type == PlanetType::Venus && !(solarSystem && b.real)) c = glm::mix(c, vec3(1.0f, 0.97f, 0.9f), 0.4f);
     return c / std::max(std::max(c.r, c.g), std::max(c.b, 1e-3f));
 }
 
@@ -727,7 +833,9 @@ void Renderer::drawStars(Universe& u, const ViewInfo& v, const RenderSettings& s
             double peak = mixd(peakPoint, peakDisc, smoothstepd(0.7, 3.0, px)) * w;
             if (peak <= 1e-6) continue;
             Lr *= (peak / 0.05) / bRaw;
-            vec3 c = reflectorColour(body) * (vec3(stellar::blackbody(std::max(st.T, 1500.0))) * 0.5f + 0.5f);
+            // reflected light = surface colour x the colour of the starlight falling on it
+            vec3 c = reflectorColour(body, tex_, u.opt.dataDir + "/textures/", sys->star.catalogIdx == 0) *
+                     stellar::blackbody(std::max(st.T, 1500.0));
             c /= std::max(std::max(c.r, c.g), std::max(c.b, 1e-3f));
             // T < 0 tells the shader this is a reflector with an explicit colour (a.z, a.w, regen slot)
             direct.push_back({(float)rel.x, (float)rel.y, (float)rel.z, (float)Lr, -1.0f, c.r, c.g, c.b});

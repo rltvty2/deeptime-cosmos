@@ -6,13 +6,13 @@ namespace glsl {
 
 // ---------------------------------------------------------------------------- shared helpers
 inline const std::string common = R"(
+// Blackbody colour, linear sRGB normalised to max 1: Planck spectrum x CIE 1931 colour matching
+// functions -> XYZ -> sRGB (D65 white). 48 entries, log-spaced 1000-40000 K (tools/bbtable.py).
+const vec3 BB_TABLE[48] = vec3[48](vec3(1.0000, 0.0287, 0.0000), vec3(1.0000, 0.0463, 0.0000), vec3(1.0000, 0.0662, 0.0000), vec3(1.0000, 0.0886, 0.0000), vec3(1.0000, 0.1133, 0.0000), vec3(1.0000, 0.1405, 0.0000), vec3(1.0000, 0.1700, 0.0000), vec3(1.0000, 0.2020, 0.0000), vec3(1.0000, 0.2362, 0.0000), vec3(1.0000, 0.2726, 0.0101), vec3(1.0000, 0.3112, 0.0272), vec3(1.0000, 0.3519, 0.0494), vec3(1.0000, 0.3944, 0.0776), vec3(1.0000, 0.4385, 0.1124), vec3(1.0000, 0.4841, 0.1546), vec3(1.0000, 0.5309, 0.2046), vec3(1.0000, 0.5786, 0.2629), vec3(1.0000, 0.6269, 0.3297), vec3(1.0000, 0.6753, 0.4051), vec3(1.0000, 0.7237, 0.4888), vec3(1.0000, 0.7715, 0.5804), vec3(1.0000, 0.8184, 0.6793), vec3(1.0000, 0.8641, 0.7846), vec3(1.0000, 0.9082, 0.8951), vec3(0.9903, 0.9414, 1.0000), vec3(0.8872, 0.8790, 1.0000), vec3(0.8026, 0.8257, 1.0000), vec3(0.7327, 0.7799, 1.0000), vec3(0.6744, 0.7403, 1.0000), vec3(0.6256, 0.7060, 1.0000), vec3(0.5844, 0.6762, 1.0000), vec3(0.5495, 0.6502, 1.0000), vec3(0.5198, 0.6275, 1.0000), vec3(0.4942, 0.6075, 1.0000), vec3(0.4723, 0.5900, 1.0000), vec3(0.4532, 0.5745, 1.0000), vec3(0.4367, 0.5608, 1.0000), vec3(0.4223, 0.5487, 1.0000), vec3(0.4097, 0.5380, 1.0000), vec3(0.3986, 0.5284, 1.0000), vec3(0.3888, 0.5198, 1.0000), vec3(0.3801, 0.5122, 1.0000), vec3(0.3725, 0.5054, 1.0000), vec3(0.3656, 0.4992, 1.0000), vec3(0.3595, 0.4937, 1.0000), vec3(0.3541, 0.4888, 1.0000), vec3(0.3492, 0.4843, 1.0000), vec3(0.3448, 0.4802, 1.0000));
 vec3 blackbody(float T) {
-    float t = clamp(T, 1000.0, 40000.0) / 100.0;
-    float r = t <= 66.0 ? 1.0 : clamp(1.29293618606 * pow(t - 60.0, -0.1332047592), 0.0, 1.0);
-    float g = t <= 66.0 ? clamp(0.390081578769 * log(t) - 0.631841443788, 0.0, 1.0)
-                        : clamp(1.12989086089 * pow(t - 60.0, -0.0755148492), 0.0, 1.0);
-    float b = t >= 66.0 ? 1.0 : (t <= 19.0 ? 0.0 : clamp(0.543206789110 * log(t - 10.0) - 1.19625408914, 0.0, 1.0));
-    return pow(vec3(r, g, b), vec3(2.2));
+    float x = (log(clamp(T, 1000.0, 40000.0)) - 6.907755) / 3.688879 * 47.0;
+    int i = min(int(x), 46);
+    return mix(BB_TABLE[i], BB_TABLE[i + 1], x - float(i));
 }
 float hash13(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
 float vnoise(vec3 p) {
@@ -359,9 +359,14 @@ void main() {
     else {
         c = blackbody(T);
         c /= max(max(c.r, c.g), max(c.b, 1e-3));
-        c = clamp(mix(vec3(dot(c, vec3(0.3, 0.5, 0.2))), c, 1.1), 0.0, 1.0);   // star colours, slightly vivid
         c *= exp(-tau * vec3(-0.25, 0.0, 0.35));   // reddening: dust dims blue light more than red
     }
+    c /= max(max(c.r, c.g), max(c.b, 1e-3));
+    // The eye sees colour only in bright points: near the visibility limit a star keeps ~15% of
+    // its colour, reaching full colour ~7.5 magnitudes brighter, i.e. around the first-magnitude
+    // stars at the default limit (Betelgeuse orange, Rigel blue-white, the faint field near white).
+    float sat = mix(0.15, 1.0, smoothstep(0.3, 3.0, log(max(b, 1e-6)) / log(10.0)));
+    c = mix(vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), c, sat);
     vColor = c / max(max(c.r, c.g), max(c.b, 1e-3));
     if (vPeak < 0.0012) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 0.0; }
 }
@@ -559,6 +564,11 @@ void main() {
 )";
 
 // Raymarched galaxy glow (unresolved starlight + dust), in units of Milky-Way kiloparsecs.
+// Volumetric galaxy (raymarched starlight with dust absorption), in units where the Milky Way's
+// disc has its real size in kpc; other galaxies are scaled (uScale) and shaped by parameters:
+// arms (count, pitch, phase, sharpness, raggedness), disc, bulge, bar, dust lanes, young blue
+// star-forming clumps and pink H II regions along the arms, ellipticals and irregulars. The
+// Milky Way passes its own exact values, so its glow still matches its procedural stars.
 inline const std::string glowFS = R"(
 in vec2 vNdc;
 out vec4 frag;
@@ -566,14 +576,14 @@ uniform vec3 uCam;          // camera in galaxy frame (kpc, scaled)
 uniform mat3 uToLocal;      // world dir -> galaxy frame
 uniform vec3 uRight, uUp, uFwd;
 uniform vec2 uTan;
-uniform float uBright, uSFR, uMorph, uScale, uDust, uSeed, uSpiral;
+uniform float uBright, uSFR, uScale, uSeed;
 uniform int uSteps;
-const float R0 = 8.178;
-float armF(float R, float phi) {
-    float ph = 4.0 * (phi - log(max(R, 0.2) / R0) / tan(0.20944) - (3.14159265 - 0.39269908));
-    float c = 0.5 + 0.5 * cos(ph);
-    return c * c * c;
-}
+uniform float uArms, uPitch, uArmPhase, uArmR0, uArmSharp, uRagged;
+uniform float uDiskH, uDiskZ, uInnerHole;
+uniform float uBulge, uBulgeR, uBulgeQ;
+uniform float uBar, uBarAngle, uBarLen;
+uniform float uDust, uHII, uMorph, uEllQ, uIrregular;
+uniform float uYoungGain;   // weight of young blue light and H II (1 for the Milky Way)
 vec2 boxHit(vec3 o, vec3 d, vec3 b) {
     vec3 inv = 1.0 / d;
     vec3 t0 = (-b - o) * inv, t1 = (b - o) * inv;
@@ -584,37 +594,60 @@ void main() {
     vec3 dw = normalize(uFwd + vNdc.x * uTan.x * uRight + vNdc.y * uTan.y * uUp);
     vec3 d = uToLocal * dw;
     vec3 o = uCam;
-    float zext = mix(3.0, 14.0, uMorph);
+    float zext = mix(3.0, 14.0, max(uMorph, uIrregular * 0.6));
     vec2 h = boxHit(o, d, vec3(20.0, 20.0, zext));
     if (h.y <= h.x) { frag = vec4(0.0); return; }
     int N = uSteps;
-    float len = h.y - h.x;
-    float ds = len / float(N);
+    float ds = (h.y - h.x) / float(N);
     float jitter = hash13(vec3(gl_FragCoord.xy, uSeed));
     vec3 acc = vec3(0.0);
     float tau = 0.0;
-    float ca = cos(2.67), sa = sin(2.67);   // bar angle (pi - 27deg)
+    float ca = cos(uBarAngle), sa = sin(uBarAngle);
+    vec3 sd = vec3(uSeed * 0.731, uSeed * 0.317, uSeed * 0.913);
+    float tanP = tan(uPitch);
+    bool noisy = uRagged > 0.01 || uHII > 0.01 || uIrregular > 0.01;
     for (int i = 0; i < N; ++i) {
         vec3 p = o + d * (h.x + (float(i) + jitter) * ds);
         float R = length(p.xy);
         float az = abs(p.z);
         float phi = atan(p.y, p.x);
-        float arm = armF(R, phi) * uSpiral;
-        float inner = smoothstep(1.5, 3.0, R) * 0.7 + 0.3;
-        float disk = exp(-R / 2.6) * exp(-az / 0.3) * inner * (0.45 + 1.3 * arm);
-        float young = exp(-R / 3.5) * exp(-az / 0.09) * arm * arm * uSFR * 2.5 * smoothstep(2.0, 4.0, R);
-        float thick = 0.12 * exp(-R / 2.0) * exp(-az / 0.9);
+        // spiral arms: logarithmic, broken up and wiggled by noise for flocculent galaxies
+        float n1 = 0.5, n2 = 0.5, n3 = 0.0;
+        // noise only where the disc (or an irregular's body) has density worth detailing
+        bool detail = noisy && (az < 4.0 * uDiskZ || uIrregular > 0.01) && R < 18.0;
+        if (detail) {
+            n1 = fbm(vec3(p.xy * 0.35, 0.0) + sd, 3);
+            n2 = fbm(p * vec3(0.9, 0.9, 1.5) + sd + 3.1, 3);
+        }
+        float ph = uArms * (phi - log(max(R, 0.2) / uArmR0) / tanP - uArmPhase) + uRagged * 7.0 * (n1 - 0.5);
+        float arm = uArms > 0.0 ? pow(0.5 + 0.5 * cos(ph), uArmSharp) : 0.0;
+        arm *= mix(1.0, smoothstep(0.32, 0.62, n2), uRagged * 0.85);
+        float armDust = uArms > 0.0 ? pow(0.5 + 0.5 * cos(ph - 0.55), uArmSharp + 2.0) : 0.3;   // inner edges
+        float inner = mix(1.0, smoothstep(0.55 * uDiskH, 1.15 * uDiskH, R) * 0.7 + 0.3, uInnerHole);
+        float disk = exp(-R / uDiskH) * exp(-az / uDiskZ) * inner * (0.45 + 1.3 * arm);
+        float clumps = detail ? 0.3 + 1.7 * smoothstep(0.3, 0.7, n2) : 1.0;
+        float young = exp(-R / (1.35 * uDiskH)) * exp(-az / (0.3 * uDiskZ)) * arm * arm * uSFR * 2.5
+                    * smoothstep(0.75 * uDiskH, 1.5 * uDiskH, R) * clumps;
+        // H II regions: compact pink knots along the arms where stars are forming now
+        float hii = 0.0;
+        if (uHII > 0.01 && detail && arm > 0.03) {
+            n3 = fbm(p * 3.2 + sd * 1.7 + 7.0, 3);
+            hii = smoothstep(0.53, 0.66, n3) * arm * exp(-az / (0.25 * uDiskZ)) * exp(-R / (1.5 * uDiskH)) * uSFR * uHII * 6.0;
+        }
+        float thick = 0.12 * exp(-R / (0.77 * uDiskH)) * exp(-az / (3.0 * uDiskZ));
         vec2 q = vec2(ca * p.x + sa * p.y, -sa * p.x + ca * p.y);
-        float bar = 2.2 * exp(-0.5 * (q.x * q.x / 2.56 + q.y * q.y / 0.36 + p.z * p.z / 0.2)) * uSpiral;
-        float bulge = 1.5 * exp(-length(p) / 0.45);
-        float ell = 1.2 * exp(-pow(length(vec3(p.xy, p.z * 1.4)) / 0.8, 0.5) * 3.0) * 6.0;
-        float oldL = mix(disk + thick + bar + bulge, ell, uMorph);
-        float yL = young * (1.0 - uMorph);
-        float dust = exp(-R / 3.5) * exp(-az / 0.08) * (0.4 + 1.6 * arm) * uDust * (1.0 - uMorph) * smoothstep(1.0, 3.0, R);
+        float bar = uBar * exp(-0.5 * (q.x * q.x / (uBarLen * uBarLen) + q.y * q.y / (0.14 * uBarLen * uBarLen) + p.z * p.z / 0.2));
+        float bulge = uBulge * exp(-length(vec3(p.xy, p.z / uBulgeQ)) / uBulgeR);
+        float ell = 7.2 * exp(-pow(length(vec3(p.xy, p.z / uEllQ)) / 0.8, 0.5) * 3.0);
+        float irr = 0.0;
+        if (uIrregular > 0.01) irr = 2.0 * exp(-length(vec3(p.xy, p.z * 1.6)) / 3.0) * smoothstep(0.35, 0.7, n2);
+        float oldL = mix(disk + thick + bar + bulge, ell, uMorph) * (1.0 - uIrregular) + irr * 0.5;
+        float yL = (young * (1.0 - uMorph) + irr * uSFR) * 1.0;
+        float dust = exp(-R / (1.35 * uDiskH)) * exp(-az / (0.27 * uDiskZ)) * (0.4 + 1.6 * armDust)
+                   * uDust * (1.0 - uMorph) * smoothstep(0.4 * uDiskH, 1.1 * uDiskH, R) * (detail ? 0.5 + n1 : 1.0);
         float edge = (1.0 - smoothstep(13.0, 19.5, max(abs(p.x), abs(p.y)))) * (1.0 - smoothstep(zext * 0.5, zext * 0.97, az));
-        oldL *= edge; yL *= edge;
         float att = exp(-tau);
-        acc += (vec3(1.0, 0.80, 0.58) * oldL + vec3(0.55, 0.7, 1.0) * yL) * att * ds;
+        acc += (vec3(1.0, 0.80, 0.58) * oldL + (vec3(0.55, 0.7, 1.0) * yL + vec3(1.0, 0.32, 0.55) * hii) * uYoungGain) * edge * att * ds;
         tau += dust * ds * 1.6;
     }
     frag = vec4(acc * uBright * uScale, 1.0);

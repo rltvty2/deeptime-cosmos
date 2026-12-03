@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <fstream>
 #include <thread>
+#include <cmath>
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_JPEG
@@ -126,4 +127,37 @@ void TextureCache::pump() {
         cache_[j->key] = tex;
         break;
     }
+}
+
+bool TextureCache::average(const std::string& dir, const std::string& name, float out[3]) {
+    std::string key = dir + name;
+    auto it = avg_.find(key);
+    if (it == avg_.end()) {
+        Avg a;
+        for (const char* pre : {"2k_", "4k_", "8k_"}) {
+            std::string p = dir + pre + name;
+            if (!fileExists(p)) continue;
+            int w = 0, h = 0, n = 0;
+            unsigned char* px = stbi_load(p.c_str(), &w, &h, &n, 3);
+            if (!px) break;
+            float lut[256];
+            for (int i = 0; i < 256; ++i) lut[i] = std::pow(i / 255.0f, 2.2f);   // sRGB -> linear
+            double sum[3] = {0, 0, 0}, wsum = 0;
+            for (int y = 0; y < h; y += 2) {
+                double wy = std::cos((y + 0.5) / h * 3.14159265 - 1.5707963);    // equal-area weight
+                for (int x = 0; x < w; x += 2) {
+                    const unsigned char* q = px + (size_t(y) * w + x) * 3;
+                    for (int c = 0; c < 3; ++c) sum[c] += lut[q[c]] * wy;
+                    wsum += wy;
+                }
+            }
+            stbi_image_free(px);
+            for (int c = 0; c < 3; ++c) a.c[c] = (float)(sum[c] / std::max(wsum, 1e-9));
+            a.ok = true;
+            break;
+        }
+        it = avg_.emplace(key, a).first;
+    }
+    if (it->second.ok) for (int c = 0; c < 3; ++c) out[c] = it->second.c[c];
+    return it->second.ok;
 }

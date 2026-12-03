@@ -177,6 +177,14 @@ shadow the planet and the planet shadows the rings. The Moon follows the main te
 theory (Meeus ch. 47) rather than a plain ellipse, so real eclipses happen on the right day:
 the total eclipse of 12 August 2026 comes out total over Spain, within ~15 minutes.
 
+Colours: star (and starlight) colours come from Planck spectra integrated against the CIE 1931
+colour-matching functions and converted to sRGB with a D65 white (`tools/bbtable.py`), so a
+6500 K body is white, the Sun faintly warm, red dwarfs pale orange and hot stars pale blue, as in
+Mitchell Charity's reference table. Like the eye, faint points are seen nearly colourless (~15% of
+their colour at the visibility limit) and reach full colour around the first-magnitude stars.
+Planets and moons seen as points take the disc-averaged colour of their real surface map (or
+procedural palette) times the colour of their star's light.
+
 Stars are drawn with a telescope-like point-spread function: a fixed-width Gaussian core (smooth
 at sub-pixel level; bright cores saturate and look larger, as on photographs), faint Moffat
 wings that grow with brightness, and a selectable glare style on the brightest stars (F6). Planets
@@ -184,6 +192,16 @@ and moons seen from afar are reflectors, not stars: brightness from geometric al
 distance and the Lambert phase (e.g. Jupiter at opposition comes out near magnitude -2.7),
 in the body's own colour and without spikes. The point blends into the rendered disc as it
 grows past 1-4 pixels.
+
+Galaxies close enough to fill part of the screen are raymarched as volumes, the same way as the
+Milky Way (up to four at a time, each only over its own area of the screen, fading in from the
+flat picture used further away): starlight from a disc, bulge, bar and thick disc, spiral arms
+with a per-galaxy count, pitch (tight Sa to open Sc) and raggedness (grand-design to
+flocculent), blue star-forming clumps and pink H II regions along the arms, and dust lanes on
+their inner edges that absorb the light behind them, so edge-on discs show their dark lane.
+Ellipticals are smooth flattened volumes and irregulars clumpy ones. Well-known galaxies get
+their known traits (M51's two grand-design arms, M101's many arms, M33's flocculent disc, the
+Sombrero's huge bulge and dust lane, the strong bars of NGC 1300 and NGC 1365, ...).
 
 Galaxies in the Hubble flow live in a static GPU buffer; their expansion, formation, fading
 and colour are evaluated in the vertex shader each frame. The CPU only handles the Local

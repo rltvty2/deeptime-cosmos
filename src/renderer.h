@@ -92,8 +92,9 @@ private:
     float realTime_ = 0;
 
     void drawStars(Universe& u, const ViewInfo& v, const RenderSettings& s, const std::vector<uint64_t>& active);
-    void drawGalaxies(Universe& u, const ViewInfo& v, const RenderSettings& s, int& raymarchIdx);
-    void drawGlow(Universe& u, const ViewInfo& v, const RenderSettings& s, int galaxyIdx);
+    // galaxies drawn as volumes this frame: (index, fade-in 0..1)
+    void drawGalaxies(Universe& u, const ViewInfo& v, const RenderSettings& s, std::vector<std::pair<int, float>>& volumes);
+    void drawGlow(Universe& u, const ViewInfo& v, const RenderSettings& s, int galaxyIdx, float fade = 1.0f);
     void drawBackground(Universe& u, const ViewInfo& v);
     void drawSystems(Universe& u, const ViewInfo& v, const RenderSettings& s, const std::vector<uint64_t>& active);
     void drawSystemOverlays(Universe& u, const ViewInfo& v, const RenderSettings& s, const std::vector<uint64_t>& active);
