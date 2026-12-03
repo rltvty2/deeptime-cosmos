@@ -206,7 +206,7 @@ void Renderer::render(Universe& u, const ViewInfo& v, const RenderSettings& s, c
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
 
-    dbg = getenv("OURVERSE_SKIP") ? atoi(getenv("OURVERSE_SKIP")) : 0;
+    dbg = getenv("DEEPTIME_SKIP") ? atoi(getenv("DEEPTIME_SKIP")) : 0;
     // 1. opaque bodies
     if (!(dbg & 1)) drawSystems(u, v, s, active);
 

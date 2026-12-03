@@ -82,7 +82,7 @@ private:
     void postProcess(const RenderSettings& s, GLuint sceneTex);
     int msaa_ = 4, maxSamples_ = 1;
     float maxPointSize_ = 64;
-    int dbg = 0;   // OURVERSE_SKIP bitmask: 1 bodies 2 background 4 galaxies 8 glow 16 stars 32 clouds 64 atmospheres 128 aurora
+    int dbg = 0;   // DEEPTIME_SKIP bitmask: 1 bodies 2 background 4 galaxies 8 glow 16 stars 32 clouds 64 atmospheres 128 aurora
     bool fxaa_ = false;
     GLuint emptyVao_ = 0;
     GLuint sphereVao_ = 0, sphereVbo_ = 0, sphereIbo_ = 0; int sphereCount_ = 0;

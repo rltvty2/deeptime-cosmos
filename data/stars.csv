@@ -1,4 +1,4 @@
-# Ourverse real star catalogue (J2000 positions; values are approximate literature values).
+# Deeptime Cosmos real star catalogue (J2000 positions; values are approximate literature values).
 # ra = hh:mm:ss, dec = dd:mm:ss, dist in light years, V = apparent visual magnitude,
 # pmra/pmdec in mas/yr (pmra includes cos dec), rv in km/s (blank = unknown, a procedural
 # velocity from the local velocity dispersion is used), comp = primary this star moves with.

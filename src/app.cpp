@@ -41,8 +41,8 @@ App::~App() {
 
 bool App::init(int argc, char** argv) {
     Options o;
-#ifdef OURVERSE_DATA_DIR
-    o.dataDir = OURVERSE_DATA_DIR;
+#ifdef DEEPTIME_DATA_DIR
+    o.dataDir = DEEPTIME_DATA_DIR;
 #endif
     {
         FILE* f = std::fopen("data/stars.csv", "r");
@@ -84,7 +84,7 @@ bool App::init(int argc, char** argv) {
         else if (a == "--bloom") rs_.bloomStrength = (float)std::atof(next().c_str());
         else if (a == "--no-aa") { msaaReq_ = 1; fxaaReq_ = false; }
         else if (a == "--help" || a == "-h") {
-            std::cout << "ourverse [--stars N] [--galaxies N] [--density X] [--depth X] [--data DIR] [--size WxH] [--windowed]\n"
+            std::cout << "deeptime-cosmos [--stars N] [--galaxies N] [--density X] [--depth X] [--data DIR] [--size WxH] [--windowed]\n"
                          "         [--goto NAME] [--look NAME] [--time YEARS_FROM_NOW] [--keys KEYS] [--click X,Y[,go]]\n"
                          "         [--shot FILE.ppm] [--frames N] [--hidden] [--msaa 1|2|4|8] [--fxaa] [--no-aa]\n"
                          "         [--depth X] [--bloom STRENGTH] [--no-bloom] [--no-autoexp] [--no-vsync]\n"
@@ -101,7 +101,7 @@ bool App::init(int argc, char** argv) {
     for (auto& v : versions) {
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, v[0]);
         SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, v[1]);
-        win_ = SDL_CreateWindow("Ourverse", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, w_, h_,
+        win_ = SDL_CreateWindow("Deeptime Cosmos", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, w_, h_,
                                 SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | (hidden_ ? SDL_WINDOW_HIDDEN : 0));
         if (!win_) continue;
         ctx_ = SDL_GL_CreateContext(win_);
@@ -134,7 +134,7 @@ bool App::init(int argc, char** argv) {
     cam_.orient = lookRotation(-cam_.offset, eclN);
     ObjRef earth = u_.findByName("Earth");
     select(earth);
-    toast("Welcome to Ourverse - press F1 for controls");
+    toast("Welcome to Deeptime Cosmos - press F1 for controls");
     if (hasStartTime_) u_.setTimeCosmic(u_.tJ2000 + startTime_);   // before any camera placement
     for (char c : startKeys_) {
         SDL_Keysym k{}; k.sym = (SDL_Keycode)c;
@@ -964,7 +964,7 @@ void App::drawInfo() {
 
 void App::drawHelp() {
     const char* lines[] = {
-        "OURVERSE - controls",
+        "DEEPTIME COSMOS - controls",
         "",
         "Mouse left-drag      look around          Mouse right-drag   orbit the followed object",
         "Mouse wheel          zoom to/from object  Click / dbl-click  select / fly to",

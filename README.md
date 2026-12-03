@@ -1,4 +1,4 @@
-# Ourverse
+# Deeptime Cosmos
 
 A real-time universe simulator with a time axis. Fly from the surface of Earth out to
 the cosmic web, and travel anywhere in time from the Planck epoch (10⁻⁴³ s) to the dark era
@@ -12,7 +12,7 @@ C++17, SDL2, OpenGL 3.3+ (4.5 preferred, for reversed-Z depth), GLEW, GLM.
 sudo apt install build-essential cmake libsdl2-dev libglew-dev libglm-dev   # Debian/Ubuntu
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
-./build/ourverse
+./build/deeptime-cosmos
 ```
 
 Options:
@@ -41,7 +41,7 @@ integrated or software graphics, use e.g. `--stars 120000 --galaxies 30000 --dep
 
 ## Controls (F1 in the app)
 
-Ourverse starts fullscreen, at the present moment, with time running at 1 second per second.
+Deeptime Cosmos starts fullscreen, at the present moment, with time running at 1 second per second.
 
 | | |
 |---|---|
@@ -215,7 +215,7 @@ Milky Way stars, and can be clicked, flown to and visited like any procedural st
 own procedural planets and moons. Names start with the galaxy's catalogue number: sample stars
 are e.g. "M51 SZ-8TM" (the code encodes the star, so typing the name into the search finds it
 again without going there first) and their planets "M51 SZ-8TM b"; local stars are e.g.
-"M51 OV 3-4KD-8QPA", searchable once visited. The sample favours luminous stars (what you can see
+"M51 DT 3-4KD-8QPA", searchable once visited. The sample favours luminous stars (what you can see
 from afar), so many of its hosts are massive or already evolved and their inner planets are gone;
 the local stars include ordinary dwarfs.
 
@@ -231,7 +231,7 @@ Coordinates are galactocentric in parsecs, stored as doubles and rendered relati
 camera. Positions on the GPU use a split high/low camera position, so you can fly from a planet's
 surface to a billion light years without jitter.
 
-Debugging: `OURVERSE_SKIP=<bitmask>` skips render passes (1 bodies, 2 background, 4 galaxies,
+Debugging: `DEEPTIME_SKIP=<bitmask>` skips render passes (1 bodies, 2 background, 4 galaxies,
 8 glow, 16 stars, 32 cloud deck, 64 atmospheres, 128 aurora).
 
 ## Third-party material

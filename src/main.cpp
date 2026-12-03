@@ -1,4 +1,4 @@
-// Ourverse - a time-travelling universe simulator.
+// Deeptime Cosmos - a time-travelling universe simulator.
 #include "app.h"
 
 int main(int argc, char** argv) {

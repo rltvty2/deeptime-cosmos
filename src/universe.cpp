@@ -748,7 +748,7 @@ void Universe::generateGalaxies() {
     for (auto& ch : chunks)
         for (auto& g : ch) {
             char name[48];
-            std::snprintf(name, sizeof name, "OVG %06d", ++count);
+            std::snprintf(name, sizeof name, "DTG %06d", ++count);
             g.name = name;
             galaxies.push_back(std::move(g));
         }
@@ -1108,7 +1108,7 @@ ObjRef Universe::findByName(const std::string& query, std::vector<std::pair<std:
         }
     }
     for (size_t i = 0; i < galaxies.size(); ++i) {
-        if (!galaxies[i].real && q.rfind("ovg", 0) != 0) continue;
+        if (!galaxies[i].real && q.rfind("dtg", 0) != 0) continue;
         ObjRef r; r.kind = ObjRef::Galaxy; r.idx = (int)i;
         consider(galaxies[i].name, r);
     }
@@ -1319,7 +1319,7 @@ StarDesc SectorManager::describe(size_t i) const {
     std::string code;
     uint64_t k = d.seed;
     for (int j = 0; j < 7; ++j) { code += digits[k % 34]; k /= 34; if (j == 2) code += '-'; }
-    d.name = (prefix_.empty() ? "" : prefix_ + " ") + "OV " + std::to_string((int)p.band) + "-" + code;
+    d.name = (prefix_.empty() ? "" : prefix_ + " ") + "DT " + std::to_string((int)p.band) + "-" + code;
     StarState st = stellar::evolve(d.model, tNow_, 1.0);
     d.spectral = st.phase == Phase::WhiteDwarf ? "D" : spectralLetter(st.T > 0 ? st.T : 5000);
     if (st.phase == Phase::Giant) d.spectral += " III";

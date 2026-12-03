@@ -1238,7 +1238,7 @@ void main() {
 // sits on the real geomagnetic axis (9.3 deg from the spin axis, towards 72.7 W) at magnetic
 // colatitude ~21 deg, curtains drift in magnetic longitude, and the colours are the emission
 // lines: N2+ violet (~95 km), O 557.7 nm green (~120 km), O 630 nm red (200-400 km). Washed out
-// on the day side. Converted to ourverse's conventions: works in planet radii (o = camera), and
+// on the day side. Converted to Deeptime Cosmos's conventions: works in planet radii (o = camera), and
 // the body frame has x at Greenwich and y at 90 E (apsides: x at 180, y at 90 W), which flips the
 // sign of MAG_AXIS's x and y.
 inline const std::string auroraFS = R"(
@@ -1254,7 +1254,7 @@ uniform vec3 uSunDir;
 uniform mat3 uToBody;           // world -> Earth-fixed
 uniform float uTime, uIntensity, uInside;
 const int SAMPLES = 20;
-const vec3 MAG_AXIS = vec3(0.0481, -0.1543, 0.9869);   // geomagnetic north, ourverse body frame
+const vec3 MAG_AXIS = vec3(0.0481, -0.1543, 0.9869);   // geomagnetic north, Deeptime Cosmos body frame
 vec2 sph(vec3 o, vec3 d, float R) {
     float b = dot(o, d), c = dot(o, o) - R * R, h = b * b - c;
     if (h < 0.0) return vec2(1e9, -1e9);
