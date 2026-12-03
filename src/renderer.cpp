@@ -776,10 +776,16 @@ void Renderer::drawStars(Universe& u, const ViewInfo& v, const RenderSettings& s
     // Seen from outside, the sample stands in for the whole galaxy: keep its total brightness
     // independent of how many sample stars there are (tuned at 120k).
     double sampleScale = 120000.0 / std::max<size_t>(u.galacticSample.size(), 1);
-    starSh_.set("uLumBoost", (float)std::max(1.0, (dGC / 12000.0) * (dGC / 12000.0) * sampleScale));
+    // Once the Milky Way is small on screen its galaxy image takes over (the boost keeps the
+    // sample's brightness the same at any distance, so it must not be left to shine on).
+    double mwPx = u.galaxies.empty() ? 1e9 : u.galaxies[0].radius / std::max(dGC, 1.0) * v.focalPx;
+    double sampleFade = smoothstepd(25.0, 45.0, mwPx);
+    starSh_.set("uLumBoost", (float)(std::max(1.0, (dGC / 12000.0) * (dGC / 12000.0) * sampleScale) * sampleFade));
     starSh_.set("uFadeNear", insideDisk ? 650.0f : 1e-3f);
-    glBindVertexArray(sampleVao_);
-    glDrawArrays(GL_POINTS, 0, sampleCount_);
+    if (sampleFade > 0) {
+        glBindVertexArray(sampleVao_);
+        glDrawArrays(GL_POINTS, 0, sampleCount_);
+    }
 
     // sector stars
     if (sectorDirty_) {

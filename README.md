@@ -89,7 +89,7 @@ Ourverse starts fullscreen, at the present moment, with time running at 1 second
 * Planetary systems for every star without known planets, including moons, rings and belts.
 * ~300,000 galaxies in a cosmic web out to ~650 Mly, from a domain-warped Voronoi model: voids
   ~120 Mly across, bounded by thin walls that meet in clumpy, curved filaments and clusters of
-  varying richness, including a Virgo cluster around M87. Ellipticals favour clusters. When
+  varying richness, including a Virgo cluster of ~200 bright galaxies around M87 (as rich as the richest web clusters, as observed). Ellipticals favour clusters. When
   rewinding, galaxy points are dimmed by a(t)² so the contracting web stays readable.
 * Exoplanet and procedural planet surfaces are shader-generated (continents, bands, ice, lava).
   Solar System bodies use real surface maps (see below).

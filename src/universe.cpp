@@ -691,10 +691,12 @@ void Universe::generateGalaxies() {
     const double RmaxMpc = 200.0;
     const int total = opt.galaxies;
     if (total <= 0) return;
-    // Virgo cluster around the real M87, so the nearest big cluster sits where it really is
+    // Virgo cluster around the real M87, so the nearest big cluster sits where it really is.
+    // ~200 bright members (about 2e12 Lsun with the real ones, as observed): as rich as the richest
+    // clusters of the web, not more (the real cluster's other ~1,500 members are faint dwarfs).
     dvec3 virgo(0);
     for (auto& g : galaxies) if (g.name.rfind("M87", 0) == 0) virgo = g.pos / U::MPC;
-    const int nVirgo = std::max(0, std::min(total / 150, 3000));
+    const int nVirgo = std::max(0, std::min(total / 1500, 300));
     // Generate in fixed chunks (deterministic, independent of thread count), in parallel.
     const int CH = 64;
     std::vector<std::vector<Galaxy>> chunks(CH);
