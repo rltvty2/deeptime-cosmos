@@ -696,6 +696,13 @@ void Renderer::drawGlow(Universe& u, const ViewInfo& v, const RenderSettings& s,
 // ---------------------------------------------------------------------------- stars
 // Glare and corona belong to a star too small to resolve; once its disc is large on screen they
 // would wash over it, so they fade with the disc's apparent radius in pixels.
+// Starlight on planets, moons, rings, clouds and atmospheres. The real flux (L/d^2) spans a factor
+// of ~10^4 across a planetary system; like an eye or a camera that adapts, only a gentle part of
+// it is kept (flux^0.2), so Earth's day side is bright without Neptune's going black.
+static double planetLight(double L, double dAU) {
+    return clampd(1.8 * std::pow(L / std::max(dAU * dAU, 1e-12), 0.2), 0.0, 6.0);
+}
+
 static float resolvedFade(double discPx) { return (float)(1.0 / (1.0 + std::pow(discPx / 40.0, 1.5))); }
 
 // Typical geometric albedos (Solar System values for the corresponding kinds of world).
@@ -858,7 +865,7 @@ void Renderer::drawStars(Universe& u, const ViewInfo& v, const RenderSettings& s
             double bRaw = std::pow(10.0, -0.4 * (mag - s.magLimit));
             double peakRaw = std::min(0.05 * bRaw, 40.0);
             double dAU = ds / U::AU;
-            double li = clampd(1.25 * std::pow(st.L / (dAU * dAU), 0.3), 0.0, 6.0);   // as in drawSystems
+            double li = planetLight(st.L, dAU);   // as in drawSystems
             double peakDisc = 1.19 * px * px * 0.45 * li * phase;
             // Reflected light is shown on a compressed (log) scale: bright planets are clearly the
             // brightest points of their neighbourhood, but never saturate like stars and stay
@@ -1132,8 +1139,7 @@ void Renderer::drawSystems(Universe& u, const ViewInfo& v, const RenderSettings&
             if (px < 1.0) continue;
             dvec3 toStar = sp - bp;
             double dAU = glm::length(toStar) / U::AU;
-            double flux = st.L / std::max(dAU * dAU, 1e-12);
-            float li = (float)clampd(1.25 * std::pow(flux, 0.3), 0.0, 6.0);
+            float li = (float)planetLight(st.L, dAU);
             dmat3 spin = bodySpin(u, *sys, (int)b, bp);
             // surface maps
             BodyTextures bt = texturesFor(u, *sys, body, px > 100.0);
@@ -1250,7 +1256,7 @@ void Renderer::drawSystemOverlays(Universe& u, const ViewInfo& v, const RenderSe
             earthSpin = bodySpin(u, *sys, earthIdx, ep);
             dvec3 toStar = sp - ep;
             double dAU = glm::length(toStar) / U::AU;
-            float li = (float)clampd(1.25 * std::pow(st.L / std::max(dAU * dAU, 1e-12), 0.3), 0.0, 6.0);
+            float li = (float)planetLight(st.L, dAU);
             if (earthPx > 3.0 && !(dbg & 32)) {
                 cloudSh_.use();
                 cloudSh_.set("uViewProj", v.viewProj);
@@ -1278,7 +1284,7 @@ void Renderer::drawSystemOverlays(Universe& u, const ViewInfo& v, const RenderSe
             float top = 1.0f + 7.0f * ap.H;
             dvec3 toStar = sp - bp;
             double dAU = glm::length(toStar) / U::AU;
-            float li = (float)clampd(1.25 * std::pow(st.L / std::max(dAU * dAU, 1e-12), 0.3), 0.0, 6.0);
+            float li = (float)planetLight(st.L, dAU);
             atmSh_.use();
             atmSh_.set("uViewProj", v.viewProj);
             atmSh_.set("uCenter", vec3(rel));
@@ -1331,7 +1337,7 @@ void Renderer::drawSystemOverlays(Universe& u, const ViewInfo& v, const RenderSe
                 dmat3 f = frameFromAxis(body.pole);
                 dvec3 toStar = glm::normalize(sp - bp);
                 double dAU = glm::length(sp - bp) / U::AU;
-                float li = (float)clampd(1.25 * std::pow(st.L / (dAU * dAU), 0.3), 0, 6);
+                float li = (float)planetLight(st.L, dAU);
                 ringSh_.use();
                 ringSh_.set("uViewProj", v.viewProj);
                 ringSh_.set("uCenter", vec3(rel));
