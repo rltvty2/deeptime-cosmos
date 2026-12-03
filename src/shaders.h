@@ -330,6 +330,7 @@ void main() {
         tau = uExtinction * dustColumn((uCamHi + uCamLo) * 0.001, aPos * 0.001);
         float d = length(rel);
         if (aA.w >= 0.0) { float R = uBandR[int(aA.w)]; fade = 1.0 - smoothstep(0.75 * R, R, d); }
+        else if (distance(aPos, uSelPos) < 0.01) fade = smoothstep(6e-4, 1e-3, d);   // selected: stays until reached
         else fade = smoothstep(uFadeNear * 0.6, uFadeNear, d);
     } else {
         rel = aPos; L = aA.x; T = aA.y;

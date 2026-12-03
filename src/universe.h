@@ -5,8 +5,10 @@
 #include "cosmology.h"
 #include "stellar.h"
 #include "orbit.h"
+#include "galaxymodel.h"
 #include <unordered_map>
 #include <memory>
+#include <future>
 
 struct SimTime {
     double cosmic = 13.787e9;   // years since the Big Bang
@@ -39,6 +41,8 @@ struct StarDesc {
     std::string spectral;
     int catalogIdx = -1;          // >= 0 for catalogue stars
     dvec3 corotPos{0};            // procedural stars: fixed position in the co-rotating galactic frame
+    int galaxy = -1;              // >= 0: a star of another galaxy, at localPos (pc) in that galaxy's frame
+    dvec3 localPos{0};
     StarModel model;
     uint64_t seed = 0;
 };
@@ -106,6 +110,11 @@ public:
     static const std::vector<BandDef>& bands();
     static void setDepth(double scale);   // scale visibility radii (call once, before init)
     void init(double tNow, double tJ2000, const dvec3& sunCorot, double densityScale, bool hygLoaded);
+    // The same, around the camera inside another galaxy: positions in that galaxy's frame (pc),
+    // density from its shape, names prefixed with the galaxy's short name.
+    void initGalaxy(double tNow, const GalaxyShape& shape, double scale, int galaxy, const std::string& prefix,
+                    double tForm, double densityScale);
+    int galaxy() const { return galaxy_; }
     bool update(const dvec3& camCorot);           // returns true if the visible set changed
     const std::vector<ProcStar>& stars() const { return visible_; }
     StarDesc describe(size_t i) const;
@@ -113,6 +122,12 @@ public:
 private:
     struct Cell { std::vector<ProcStar> stars; };
     void generate(int band, int ix, int iy, int iz, Cell& c);
+    double density(const dvec3& p, int band, bool upperBound) const;   // stars per pc^3 in a band
+    int galaxy_ = -1;             // -1: the Milky Way (co-rotating frame)
+    GalaxyShape shape_;
+    double scale_ = 1, tDisk_ = 0;
+    std::string prefix_;
+    uint64_t salt_ = 0;
     std::unordered_map<uint64_t, Cell> cells_;
     std::vector<ProcStar> visible_;
     std::vector<uint64_t> keys_;
@@ -133,6 +148,8 @@ public:
     std::vector<CatalogStar> catalog;
     std::vector<ProcStar> galacticSample;
     SectorManager sectors;
+    SectorManager localSectors;   // around the camera inside another galaxy (localSectors.galaxy() >= 0)
+    void setLocalGalaxy(int gi);
     std::vector<Galaxy> galaxies;
     std::unordered_map<uint64_t, System> systems;
     bool hygLoaded = false;
@@ -169,6 +186,16 @@ public:
     double galaxySFRBase() const;                     // time-only part of galaxySFR
     double galaxySFR(const Galaxy& g) const;          // young-star (blue/arm) factor
     double milkyWayMergeFactor() const;               // 0 = spiral, 1 = merged elliptical
+    GalaxyShape galaxyShape(int gi) const;            // arms, bulge, bar, ... (Milky-Way kpc units)
+    dmat3 galaxyBasis(const Galaxy& g) const;         // columns: major axis, minor axis, disc normal
+    // Resolved stars of another galaxy (galaxy-local pc), generated on first use, a few galaxies cached
+    // (empty until the background generation is done, unless wait is set)
+    const std::vector<ProcStar>& galaxyStars(int gi, bool wait = false);
+    StarDesc describeGalaxyStar(int gi, int i);
+    std::string galaxyShortName(int gi) const;
+    static std::string galaxyStarCode(int i);
+    static int galaxyStarIndex(const std::string& code);   // -1 if not a valid code
+    static uint64_t galaxyStarKey(int gi, int i) { return (1ull << 62) | ((uint64_t)gi << 24) | (uint64_t)i; }
 
     // Generic object queries
     dvec3 objectWorld(const ObjRef& r) const;
@@ -188,6 +215,9 @@ private:
     void generateGalacticSample();
     void calibrateCatalogStar(CatalogStar& c, int lumClass, bool wd);
     std::unordered_map<std::string, std::vector<std::vector<std::string>>> exoRows_;
+    struct GalStarSet { std::vector<ProcStar> stars; std::future<std::vector<ProcStar>> job; bool ready = false; uint64_t lastUse = 0; };
+    std::unordered_map<int, GalStarSet> galStars_;
+    uint64_t galStarClock_ = 0;
 };
 
 std::vector<std::vector<std::string>> readCSV(const std::string& path, std::vector<std::string>* header);

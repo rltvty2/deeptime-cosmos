@@ -34,6 +34,7 @@ Options:
 | `--glare STYLE` | star glare: `round` (default), `cross`, `jwst`, `lens`, `eye`, `airy` |
 | `--weather-seed X,Y,Z` | reuse a sky: the seed printed at startup (e.g. `--weather-seed 70.84,77.65,85.18`) |
 | `--zoom F`, `--sunward` | with `--goto`: scale the viewing distance / view the body from its star's side (testing) |
+| `--click X,Y[,go]` | click at a window position on frame 10, optionally flying there (testing) |
 
 The defaults target a dedicated GPU (tested on an RTX 4060: ~300 fps at 1080p with 8x MSAA). On
 integrated or software graphics, use e.g. `--stars 120000 --galaxies 30000 --depth 1.0`.
@@ -202,11 +203,21 @@ their inner edges that absorb the light behind them, so edge-on discs show their
 Ellipticals are smooth flattened volumes and irregulars clumpy ones. Well-known galaxies get
 their known traits (M51's two grand-design arms, M101's many arms, M33's flocculent disc, the
 Sombrero's huge bulge and dust lane, the strong bars of NGC 1300 and NGC 1365, ...).
-Each of these galaxies also gets its own procedural stars, 15,000–100,000 depending on its
-luminosity. They are generated when it first appears as a volume (the six most recently seen
-are cached) and sampled from the same shape: young massive stars on the arms and in the
-clumps of irregulars, old ones in the bulge, bar and ellipticals. They live, die and go
-supernova with the same evolution as Milky Way stars, but cannot be selected or visited.
+Each of these galaxies also gets its own procedural stars, 150,000 to 1.5 million depending on
+its luminosity (the Milky Way's galaxy-wide sample is 2 million). They are generated on worker
+threads when the galaxy first appears as a volume (the six most recently seen are cached) and
+sampled from the same shape: young massive stars on the arms and in the clumps of irregulars, old
+ones in the bulge, bar and ellipticals. Inside another galaxy, sector stars are generated around
+the camera as they are here, with densities from that galaxy's shape (a disc with arms, a bulge,
+a spheroid or a loose irregular body; capped at 6x the solar neighbourhood in dense cores), so
+its sky is as full as ours. All of them live, die and go supernova with the same evolution as
+Milky Way stars, and can be clicked, flown to and visited like any procedural star, with their
+own procedural planets and moons. Names start with the galaxy's catalogue number: sample stars
+are e.g. "M51 SZ-8TM" (the code encodes the star, so typing the name into the search finds it
+again without going there first) and their planets "M51 SZ-8TM b"; local stars are e.g.
+"M51 OV 3-4KD-8QPA", searchable once visited. The sample favours luminous stars (what you can see
+from afar), so many of its hosts are massive or already evolved and their inner planets are gone;
+the local stars include ordinary dwarfs.
 
 Galaxies in the Hubble flow live in a static GPU buffer; their expansion, formation, fading
 and colour are evaluated in the vertex shader each frame. The CPU only handles the Local

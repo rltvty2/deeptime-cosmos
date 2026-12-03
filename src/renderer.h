@@ -39,6 +39,7 @@ public:
     void resize(int w, int h);
     void render(Universe& u, const ViewInfo& v, const RenderSettings& s, const std::vector<uint64_t>& activeSystems);
     void sectorsChanged() { sectorDirty_ = true; }
+    void localSectorsChanged() { localDirty_ = true; }
     void setCloudSeed(const vec3& s) { cloudSeed_ = s; }   // reproducible weather (--weather-seed)
     // Anti-aliasing: MSAA sample count (1 = off) and an optional FXAA pass
     void setAntialiasing(int msaaSamples, bool fxaa);
@@ -49,6 +50,7 @@ public:
     // Per-frame data for UI picking / labels
     struct StarScreen { vec2 px; float bright; };
     std::vector<float> catalogBright;   // apparent brightness relative to the magnitude limit
+    std::vector<std::pair<int, double>> galaxyStarDraws;   // other galaxies' stars drawn this frame: index, brightness boost
     std::vector<float> galaxyPx;        // apparent radius in pixels (-1 if not drawn)
     std::vector<float> galaxyBright;
     float lastGalMagLimit = 14;
@@ -86,6 +88,7 @@ private:
     GLuint sphereVao_ = 0, sphereVbo_ = 0, sphereIbo_ = 0; int sphereCount_ = 0;
     GLuint sampleVao_ = 0, sampleVbo_ = 0; int sampleCount_ = 0;
     GLuint sectorVao_ = 0, sectorVbo_ = 0; int sectorCount_ = 0; bool sectorDirty_ = true;
+    GLuint localVao_ = 0, localVbo_ = 0; int localCount_ = 0; bool localDirty_ = true;   // sector stars of another galaxy
     GLuint directVao_ = 0, directVbo_ = 0;
     GLuint galPtVao_ = 0, galPtVbo_ = 0;
     GLuint hubVao_ = 0, hubVbo_ = 0; int hubCount_ = -1;

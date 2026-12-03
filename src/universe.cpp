@@ -8,6 +8,10 @@
 #include <ctime>
 #include <thread>
 #include <atomic>
+#include <array>
+#include <future>
+#include <chrono>
+#include <tuple>
 
 const char* planetTypeName(PlanetType t) {
     static const char* n[] = {"Rocky / airless", "Desert", "Terran", "Ocean world", "Ice world", "Lava world",
@@ -310,6 +314,7 @@ dvec3 Universe::catalogCorot(int i) const {
 }
 
 dvec3 Universe::starWorld(const StarDesc& s) const {
+    if (s.galaxy >= 0) { const Galaxy& g = galaxies[s.galaxy]; return galaxyWorld(g) + galaxyBasis(g) * s.localPos; }
     dvec3 p = s.catalogIdx >= 0 ? catalogCorot(s.catalogIdx) : s.corotPos;
     return corotToWorld() * p;
 }
@@ -803,6 +808,183 @@ void Universe::generateGalacticSample() {
     }
 }
 
+GalaxyShape Universe::galaxyShape(int idx) const {
+    const Galaxy& g = galaxies[idx];
+    const double mwMerge = milkyWayMergeFactor();
+    GalaxyShape p;
+    if (idx == 0) {   // the Milky Way (keep in sync with galaxymodel.h)
+        p.arms = 4; p.pitch = 0.20944f; p.phase = (float)(U::PI - U::PI / 8); p.r0 = 8.178f; p.sharp = 3; p.ragged = 0;
+        p.innerHole = 1; p.bulge = 1.5f; p.bulgeR = 0.45f; p.bulgeQ = 1; p.bar = 2.2f; p.barAngle = 2.67f; p.barLen = 1.6f;
+        p.dust = 1; p.hii = 0.5f; p.morph = (float)mwMerge; p.ellQ = 0.714f;
+        return p;
+    }
+    Rng r(g.seed ^ 0x6A1A);
+    p.phase = (float)r.uniform(0, 2 * U::PI);
+    p.barAngle = (float)r.uniform(0, U::PI);
+    if (g.type == 0 || g.type == 1) {                       // spirals: Sa (tight, big bulge) .. Sc (open)
+        double u = r.uniform();
+        p.arms = u < 0.55 ? 2.0f : (u < 0.8 ? 3.0f : 4.0f);
+        float open = (float)r.uniform();
+        p.pitch = 0.17f + 0.25f * open;
+        p.bulge = 2.2f - 1.6f * open; p.bulgeR = (float)r.uniform(0.45, 0.7);
+        p.ragged = (float)r.uniform(0.1, 0.7); p.sharp = (float)r.uniform(2.5, 3.5);
+        p.dust = (float)r.uniform(0.7, 1.3); p.hii = (float)r.uniform(0.4, 1.0);
+        if (g.type == 1) { p.bar = (float)r.uniform(1.5, 2.8); p.barLen = (float)r.uniform(1.2, 2.0); p.innerHole = 1; p.arms = 2; }
+    } else if (g.type == 3) {                               // lenticular: disc and bulge, no arms
+        p.arms = 0; p.bulge = 2.5f; p.bulgeR = 0.6f; p.dust = 0.25f; p.hii = 0; p.ragged = 0;
+    } else if (g.type == 2 || g.type == 5) {                // ellipticals and dwarf spheroidals
+        p.morph = 1; p.ellQ = (float)r.uniform(0.55, 0.95); p.hii = 0; p.dust = 0;
+    } else {                                                // irregulars
+        p.irregular = 1; p.arms = 0; p.hii = 1.2f; p.dust = 0.3f;
+    }
+    auto has = [&](const char* k) { return g.name.find(k) != std::string::npos; };
+    if (has("Whirlpool")) { p.arms = 2; p.pitch = 0.33f; p.ragged = 0.12f; p.dust = 1.5f; p.hii = 1.5f; p.bulge = 1.4f; p.sharp = 4.0f; }
+    if (has("(M101)")) { p.arms = 4; p.pitch = 0.45f; p.ragged = 0.55f; p.bulge = 0.4f; p.hii = 1.4f; }
+    if (has("Sombrero")) { p.arms = 0; p.ragged = 0.3f; p.bulge = 3.5f; p.bulgeR = 1.3f; p.bulgeQ = 0.75f;   // continuous dust disc
+                           p.dust = 8.0f; p.diskH = 3.0f; p.diskZ = 0.2f; p.innerHole = 1; p.hii = 0.1f; }
+    if (has("Andromeda")) { p.arms = 2; p.pitch = 0.13f; p.ragged = 0.35f; p.bulge = 2.0f; p.bulgeR = 0.55f; p.dust = 1.3f; p.hii = 0.6f; }
+    if (has("Triangulum")) { p.arms = 2; p.pitch = 0.5f; p.ragged = 0.5f; p.bulge = 0.3f; p.hii = 2.0f; }
+    if (has("Bode")) { p.arms = 2; p.pitch = 0.24f; p.ragged = 0.15f; p.bulge = 2.2f; }
+    if (has("(M83)")) { p.arms = 2; p.pitch = 0.35f; p.bar = 2.2f; p.innerHole = 1; }
+    if (has("NGC 1300")) { p.arms = 2; p.pitch = 0.3f; p.ragged = 0.1f; p.bar = 3.0f; p.barLen = 2.4f; p.innerHole = 1; }
+    if (has("NGC 1365")) { p.arms = 2; p.bar = 2.6f; p.barLen = 2.6f; p.innerHole = 1; }
+    if (has("Black Eye")) { p.dust = 3.0f; p.bulge = 1.8f; }
+    if (has("Needle")) { p.arms = 2; p.pitch = 0.2f; p.bulge = 1.2f; p.dust = 1.6f; }
+    if (has("Cigar")) { p.irregular = 1; p.arms = 0; p.dust = 2.0f; p.hii = 2.0f; }
+    if (has("Large Magellanic")) { p.irregular = 1; p.bar = 1.5f; p.barLen = 1.8f; p.hii = 1.6f; }
+    return p;
+}
+
+
+// Stars of other galaxies: 150 thousand to 1.5 million per galaxy depending on its luminosity
+// (the Milky Way's galaxy-wide sample is 2 million). Generated on worker threads, since a big
+// set takes a moment; until it is done the galaxy simply has no resolved stars.
+static std::vector<ProcStar> makeGalaxyStars(GalaxyShape shape, double radius, double lum, double tForm,
+                                             uint32_t seed, double tNow) {
+    const double scale = radius / 15000.0;
+    const int N = (int)clampd(lum / 5e10 * 1.0e6, 1.5e5, 1.5e6);
+    // independent chunks (one RNG each) so the result does not depend on the thread count
+    const int CH = 16, per = (N + CH - 1) / CH;
+    std::vector<ProcStar> out(N);
+    std::vector<std::thread> th;
+    for (int c = 0; c < CH; ++c)
+        th.emplace_back([&, c] {
+            Rng r(hashCombine(seed ^ 0x57A25EEDull, (uint64_t)c));
+            for (int k = c * per; k < std::min(N, (c + 1) * per); ++k) {
+                mw::SampledStar st = mw::sampleShapedStar(r, shape, tForm, tNow);
+                dvec3 p = st.pos * scale;               // galaxy-local pc
+                out[k] = {(float)p.x, (float)p.y, (float)p.z, (float)st.mass, (float)(st.birth0 / 1e9),
+                          (float)(st.tEnd / 1e9), -1.0f, st.regen ? 1.0f : 0.0f};
+            }
+        });
+    for (auto& t : th) t.join();
+    return out;
+}
+
+const std::vector<ProcStar>& Universe::galaxyStars(int gi, bool wait) {
+    ++galStarClock_;
+    auto it = galStars_.find(gi);
+    if (it == galStars_.end()) {
+        if (galStars_.size() >= 6) {           // forget the finished set unused the longest
+            auto old = galStars_.end();
+            for (auto j = galStars_.begin(); j != galStars_.end(); ++j)
+                if (j->second.ready && (old == galStars_.end() || j->second.lastUse < old->second.lastUse)) old = j;
+            if (old != galStars_.end()) galStars_.erase(old);
+        }
+        const Galaxy& g = galaxies[gi];
+        it = galStars_.emplace(gi, GalStarSet{}).first;
+        it->second.job = std::async(std::launch::async, makeGalaxyStars, galaxyShape(gi), g.radius, g.lum, g.tForm,
+                                    g.seed, tJ2000);
+    }
+    GalStarSet& set = it->second;
+    set.lastUse = galStarClock_;
+    if (!set.ready && (wait || set.job.wait_for(std::chrono::seconds(0)) == std::future_status::ready)) {
+        set.stars = set.job.get();
+        set.ready = true;
+    }
+    return set.stars;
+}
+
+// Star names in other galaxies: "<galaxy> XX-XXX", the code a scrambled (but reversible) star index,
+// so a name typed into the search finds the star again without visiting it first.
+static const char* kCodeDigits = "0123456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+static const int64_t kCodeM = 34LL * 34 * 34 * 34 * 34, kCodeA = 16807, kCodeB = 911237;
+
+std::string Universe::galaxyStarCode(int i) {
+    int64_t k = ((int64_t)i * kCodeA + kCodeB) % kCodeM;
+    std::string code;
+    for (int j = 0; j < 5; ++j) { code = kCodeDigits[k % 34] + code; k /= 34; if (j == 2) code = "-" + code; }
+    return code;
+}
+
+int Universe::galaxyStarIndex(const std::string& codeIn) {
+    std::string code;
+    for (char c : codeIn) if (c != '-') code += (char)std::toupper((unsigned char)c);
+    if (code.size() != 5) return -1;
+    int64_t k = 0;
+    for (char c : code) {
+        const char* p = std::strchr(kCodeDigits, c);
+        if (!p || !c) return -1;
+        k = k * 34 + (p - kCodeDigits);
+    }
+    // invert k = i*A + B (mod M); A is coprime to M = 2^4 * 17^4
+    int64_t r0 = kCodeM, r1 = kCodeA, t0 = 0, t1 = 1;        // extended Euclid
+    while (r1) { int64_t q = r0 / r1; std::tie(r0, r1) = std::make_pair(r1, r0 - q * r1); std::tie(t0, t1) = std::make_pair(t1, t0 - q * t1); }
+    int64_t ainv = (t0 % kCodeM + kCodeM) % kCodeM;
+    return (int)((((k - kCodeB) % kCodeM + kCodeM) % kCodeM) * ainv % kCodeM);
+}
+
+std::string Universe::galaxyShortName(int gi) const {
+    // the catalogue number if the name has one: "Whirlpool Galaxy (M51)" -> "M51", "M87 (Virgo A)" -> "M87"
+    const std::string& n = galaxies[gi].name;
+    auto isCat = [](std::string s) {
+        while (!s.empty() && s.back() == ' ') s.pop_back();
+        size_t i = s.rfind("NGC", 0) == 0 ? 3 : s.rfind("IC", 0) == 0 ? 2 : s.rfind("M", 0) == 0 ? 1 : std::string::npos;
+        if (i == std::string::npos) return std::string();
+        if (i < s.size() && s[i] == ' ') ++i;
+        if (i >= s.size()) return std::string();
+        for (size_t j = i; j < s.size(); ++j) if (!std::isdigit((unsigned char)s[j])) return std::string();
+        return s;
+    };
+    size_t lp = n.find('('), rp = n.find(')');
+    if (lp != std::string::npos && rp != std::string::npos && rp > lp + 1) {
+        std::string before = isCat(n.substr(0, lp)), inside = isCat(n.substr(lp + 1, rp - lp - 1));
+        if (!before.empty()) return before;
+        if (!inside.empty()) return inside;
+    }
+    return n;
+}
+
+void Universe::setLocalGalaxy(int gi) {
+    if (gi == localSectors.galaxy()) return;
+    localSectors = SectorManager();
+    if (gi < 0) return;
+    const Galaxy& g = galaxies[gi];
+    localSectors.initGalaxy(tJ2000, galaxyShape(gi), g.radius / 15000.0, gi, galaxyShortName(gi), g.tForm, opt.starDensity);
+}
+
+dmat3 Universe::galaxyBasis(const Galaxy& g) const {
+    return dmat3(g.major, glm::normalize(glm::cross(g.normal, g.major)), g.normal);
+}
+
+StarDesc Universe::describeGalaxyStar(int gi, int i) {
+    const ProcStar& p = galaxyStars(gi, true)[i];
+    StarDesc d;
+    d.galaxy = gi;
+    d.localPos = dvec3(p.x, p.y, p.z);
+    d.seed = galaxyStarKey(gi, i);
+    d.model.mass = p.mass;
+    d.model.birth0 = (double)p.birth0 * 1e9;
+    d.model.tEnd = (double)p.tEnd * 1e9;
+    d.model.regen = p.regen > 0.5f;
+    d.name = galaxyShortName(gi) + " " + galaxyStarCode(i);
+    StarState st = stellar::evolve(d.model, time.cosmic, 1.0);
+    d.spectral = st.phase == Phase::WhiteDwarf ? "D" : spectralLetter(st.T > 0 ? st.T : 5000);
+    if (st.phase == Phase::Giant) d.spectral += " III";
+    else if (st.phase == Phase::MainSequence) d.spectral += " V";
+    return d;
+}
+
 // ---------------------------------------------------------------------------- generic objects
 dvec3 Universe::objectWorld(const ObjRef& r) const {
     switch (r.kind) {
@@ -882,12 +1064,56 @@ ObjRef Universe::findByName(const std::string& query, std::vector<std::pair<std:
             consider(s.bodies[b].name, r);
         }
     }
+    // stars (and their planets) of other galaxies by name, "<galaxy> XX-XX [letter]"
+    {
+        std::vector<std::string> tok;
+        for (size_t p = 0; p < q.size();) {
+            size_t e = q.find(' ', p);
+            if (e == std::string::npos) e = q.size();
+            if (e > p) tok.push_back(q.substr(p, e - p));
+            p = e + 1;
+        }
+        for (int k = (int)tok.size() - 1; k >= 1 && k >= (int)tok.size() - 2; --k) {
+            if (tok[k].size() != 6 || tok[k][2] != '-') continue;
+            int idx = galaxyStarIndex(tok[k]);
+            if (idx < 0) continue;
+            std::string prefix;
+            for (int j = 0; j < k; ++j) prefix += (j ? " " : "") + tok[j];
+            for (size_t gi = 1; gi < galaxies.size(); ++gi) {
+                if (toLower(galaxyShortName((int)gi)) != prefix) continue;
+                if (idx >= (int)galaxyStars((int)gi, true).size()) break;
+                uint64_t key = galaxyStarKey((int)gi, idx);
+                System& s = ensureSystem(key, describeGalaxyStar((int)gi, idx));
+                generateBodies(s);
+                ObjRef r; r.kind = ObjRef::Star; r.sys = key;
+                consider(s.star.name, r);
+                for (size_t b = 0; b < s.bodies.size(); ++b) {
+                    ObjRef rb; rb.kind = ObjRef::Body; rb.sys = key; rb.idx = (int)b;
+                    consider(s.bodies[b].name, rb);
+                }
+                break;
+            }
+        }
+    }
+    // procedural systems visited before (Milky Way sector stars, stars of other galaxies)
+    for (auto& [key, s] : systems) {
+        if (s.star.catalogIdx >= 0 || found.size() >= 400) continue;
+        ObjRef r; r.kind = ObjRef::Star; r.sys = key;
+        consider(s.star.name, r);
+        for (size_t b = 0; b < s.bodies.size(); ++b) {
+            ObjRef rb; rb.kind = ObjRef::Body; rb.sys = key; rb.idx = (int)b;
+            consider(s.bodies[b].name, rb);
+        }
+    }
     for (size_t i = 0; i < galaxies.size(); ++i) {
         if (!galaxies[i].real && q.rfind("ovg", 0) != 0) continue;
         ObjRef r; r.kind = ObjRef::Galaxy; r.idx = (int)i;
         consider(galaxies[i].name, r);
     }
-    std::sort(found.begin(), found.end(), [](auto& a, auto& b) { return a.first < b.first; });
+    std::stable_sort(found.begin(), found.end(), [](auto& a, auto& b) { return a.first < b.first; });
+    for (size_t i = 0; i < found.size(); ++i)      // a system can be found both by its code and as visited
+        for (size_t j = found.size(); j-- > i + 1;)
+            if (found[j].second.second == found[i].second.second) found.erase(found.begin() + j);
     if (sugg) { sugg->clear(); for (size_t i = 0; i < found.size() && i < 8; ++i) sugg->push_back(found[i].second); }
     return found.empty() ? ObjRef{} : found[0].second.second;
 }
@@ -918,6 +1144,60 @@ void SectorManager::setDepth(double scale) {
     for (auto& b : bandTable()) b.radius *= scale;
 }
 
+void SectorManager::initGalaxy(double tNow, const GalaxyShape& shape, double scale, int galaxy,
+                               const std::string& prefix, double tForm, double dens) {
+    tNow_ = tNow; density_ = dens; hyg_ = false; sun_ = dvec3(1e30);
+    galaxy_ = galaxy; shape_ = shape; scale_ = scale; prefix_ = prefix; tDisk_ = tForm + 2e9;
+    salt_ = splitmix64(0x10CA1ull + (uint64_t)galaxy);
+    cells_.clear(); visible_.clear(); keys_.clear(); lastSig_ = 0;
+}
+
+// Star density of another galaxy, from the same shape as its volume and sampled stars: an
+// exponential disc with arms and a central hole for barred spirals, a bulge of old stars, or a
+// smooth spheroid (ellipticals) / loose blob (irregulars). Normalised so that a disc has the solar
+// neighbourhood's densities at the Sun's equivalent radius, scaled to the galaxy's size.
+double SectorManager::density(const dvec3& p, int band, bool upper) const {
+    const BandDef& b = bands()[band];
+    if (galaxy_ < 0) return mw::thinDiskDensityRel(p, b.hz, b.contrast) * norm_[band] * density_;
+    const GalaxyShape& s = shape_;
+    dvec3 q = p / (1000.0 * scale_);                    // shape kpc
+    double R = std::sqrt(q.x * q.x + q.y * q.y), z = std::abs(q.z);
+    bool young = b.mlo >= 1.6;
+    double rho;
+    if (s.morph > 0.5) {
+        double r = std::sqrt(R * R + (z / s.ellQ) * (z / s.ellQ));
+        rho = young ? 0.0 : 40.0 * std::exp(-r / 1.5);
+    } else if (s.irregular > 0.5) {
+        double r2 = R * R + (z / 0.4) * (z / 0.4);
+        rho = 3.0 * std::exp(-r2 / (2 * 2.5 * 2.5));
+    } else {
+        double hz = b.hz / 1000.0 * s.diskZ / 0.3;
+        double disc = std::exp(-(R - s.r0) / s.diskH) * std::exp(-z / hz);
+        if (R > 15) disc *= std::exp(-(R - 15) / 0.8);
+        if (s.innerHole > 0.5) {
+            double rIn = 0.55 * s.diskH * s.innerHole;
+            disc *= 0.3 + 0.7 * smoothstepd(0.5 * rIn, 1.1 * rIn, R);
+        }
+        if (s.arms > 0) {
+            double c = b.contrast, arm;
+            if (upper) arm = (1 - c) + c * 2.2;
+            else {
+                double phi = std::atan2(q.y, q.x), lr = std::log(std::max(R, 0.2) / s.r0);
+                double ph = s.arms * (phi - lr / std::tan(s.pitch) - s.phase)
+                          + s.ragged * 2.5 * std::sin(3.0 * phi + 1.7 * lr + 3.0 * s.phase);
+                arm = (1 - c) + c * 2.2 * std::pow(0.5 + 0.5 * std::cos(ph), (double)s.sharp);
+            }
+            disc *= arm;
+        }
+        double rb = std::sqrt(R * R + (z / s.bulgeQ) * (z / s.bulgeQ));
+        double bulge = s.bulge * 25.0 * std::exp(-rb / s.bulgeR) * (young ? 0.02 : 1.0);
+        rho = disc + bulge;
+    }
+    // Real cores are hundreds of times denser than the solar neighbourhood; drawing that would
+    // mean tens of millions of points, so the local field saturates at 6x (the glow carries the rest).
+    return std::min(rho, 6.0) * b.density * density_;
+}
+
 void SectorManager::init(double tNow, double, const dvec3& sun, double dens, bool hyg) {
     tNow_ = tNow; sun_ = sun; density_ = dens; hyg_ = hyg;
     for (auto& b : bands()) norm_.push_back(b.density / mw::thinDiskDensityRel(dvec3(-mw::R0, 0, 0), b.hz, b.contrast));
@@ -936,12 +1216,15 @@ void SectorManager::generate(int band, int ix, int iy, int iz, Cell& cell) {
     dvec3 lo(ix * cs, iy * cs, iz * cs);
     dvec3 c = lo + dvec3(cs * 0.5);
     dvec3 pm(c.x, c.y, clampd(0.0, lo.z, lo.z + cs));
-    double rhoMax = mw::thinDiskDensityRel(pm, b.hz, b.contrast) * norm_[band] * density_ * 1.6;
+    // other galaxies: bound by the point of the cell nearest the centre (densities fall outwards)
+    if (galaxy_ >= 0) pm = dvec3(clampd(0.0, lo.x, lo.x + cs), clampd(0.0, lo.y, lo.y + cs), clampd(0.0, lo.z, lo.z + cs));
+    double rhoMax = density(pm, band, true) * 1.6;
+    if (rhoMax <= 0) return;
     int n = r.poisson(rhoMax * cs * cs * cs);
     double alpha = b.mhi <= 0.5 ? 1.3 : 2.35;
     for (int j = 0; j < n; ++j) {
         dvec3 p = lo + dvec3(r.uniform(), r.uniform(), r.uniform()) * cs;
-        double rho = mw::thinDiskDensityRel(p, b.hz, b.contrast) * norm_[band] * density_;
+        double rho = density(p, band, false);
         double accept = r.uniform();
         double mass = mw::sampleSalpeter(r, b.mlo, b.mhi, alpha);
         double life = stellar::totalLife(mass);
@@ -949,7 +1232,7 @@ void SectorManager::generate(int band, int ix, int iy, int iz, Cell& cell) {
         double u1 = r.uniform(), u2 = r.uniform(), u3 = r.uniform();
         if (life < 3e9) {
             m.regen = true;
-            m.birth0 = mw::T_DISK + u1 * life * 1.05;
+            m.birth0 = (galaxy_ >= 0 ? tDisk_ : mw::T_DISK) + u1 * life * 1.05;
             m.tEnd = tNow_ + std::min(-std::log(std::max(u2, 1e-9)) * 3e10, 2e11);
         } else {
             m.birth0 = u2 < 0.85 ? mixd(mw::T_DISK * 0.6, tNow_, u3) : mixd(tNow_, tNow_ + 3e10, u3);
@@ -971,6 +1254,7 @@ void SectorManager::generate(int band, int ix, int iy, int iz, Cell& cell) {
 
 bool SectorManager::update(const dvec3& cam) {
     std::vector<uint64_t> needed;
+    std::vector<std::array<int, 4>> missing;       // band, x, y, z of cells to generate
     uint64_t sig = 0;
     const auto& bs = bands();
     for (int bi = 0; bi < (int)bs.size(); ++bi) {
@@ -985,8 +1269,22 @@ bool SectorManager::update(const dvec3& cam) {
                     uint64_t k = cellKey(bi, x, y, z);
                     needed.push_back(k);
                     sig += splitmix64(k);
-                    if (!cells_.count(k)) generate(bi, x, y, z, cells_[k]);
+                    if (!cells_.count(k)) missing.push_back({bi, x, y, z});
                 }
+    }
+    // new cells are independent: generate them on all cores (a whole neighbourhood at once on
+    // arrival would otherwise stall for a second or two)
+    if (!missing.empty()) {
+        std::vector<Cell> made(missing.size());
+        std::atomic<size_t> next{0};
+        auto work = [&] { for (size_t i; (i = next++) < missing.size();) generate(missing[i][0], missing[i][1], missing[i][2], missing[i][3], made[i]); };
+        unsigned nt = missing.size() < 8 ? 1u : std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
+        std::vector<std::thread> th;
+        for (unsigned t = 1; t < nt; ++t) th.emplace_back(work);
+        work();
+        for (auto& t : th) t.join();
+        for (size_t i = 0; i < missing.size(); ++i)
+            cells_[cellKey(missing[i][0], missing[i][1], missing[i][2], missing[i][3])] = std::move(made[i]);
     }
     if (sig == lastSig_ && !visible_.empty()) return false;
     lastSig_ = sig;
@@ -999,7 +1297,7 @@ bool SectorManager::update(const dvec3& cam) {
         auto& c = cells_[k];
         for (size_t j = 0; j < c.stars.size(); ++j) {
             visible_.push_back(c.stars[j]);
-            keys_.push_back(hashCombine(k, j) | (1ull << 63));
+            keys_.push_back(hashCombine(k ^ salt_, j) | (1ull << 63));
         }
     }
     return true;
@@ -1010,6 +1308,7 @@ StarDesc SectorManager::describe(size_t i) const {
     StarDesc d;
     d.seed = keys_[i];
     d.corotPos = dvec3(p.x, p.y, p.z);
+    if (galaxy_ >= 0) { d.galaxy = galaxy_; d.localPos = d.corotPos; d.corotPos = dvec3(0); }
     d.model.mass = p.mass;
     d.model.birth0 = (double)p.birth0 * 1e9;
     d.model.tEnd = (double)p.tEnd * 1e9;
@@ -1018,7 +1317,7 @@ StarDesc SectorManager::describe(size_t i) const {
     std::string code;
     uint64_t k = d.seed;
     for (int j = 0; j < 7; ++j) { code += digits[k % 34]; k /= 34; if (j == 2) code += '-'; }
-    d.name = "OV " + std::to_string((int)p.band) + "-" + code;
+    d.name = (prefix_.empty() ? "" : prefix_ + " ") + "OV " + std::to_string((int)p.band) + "-" + code;
     StarState st = stellar::evolve(d.model, tNow_, 1.0);
     d.spectral = st.phase == Phase::WhiteDwarf ? "D" : spectralLetter(st.T > 0 ? st.T : 5000);
     if (st.phase == Phase::Giant) d.spectral += " III";

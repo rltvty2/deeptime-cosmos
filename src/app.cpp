@@ -62,6 +62,7 @@ bool App::init(int argc, char** argv) {
         else if (a == "--frames") shotFrames_ = std::atoi(next().c_str());
         else if (a == "--goto") gotoName_ = next();
         else if (a == "--keys") startKeys_ = next();
+        else if (a == "--click") clickArg_ = next();
         else if (a == "--look") lookName_ = next();
         else if (a == "--zoom") zoomGoal_ = std::atof(next().c_str());
         else if (a == "--sunward") sunward_ = true;
@@ -84,7 +85,7 @@ bool App::init(int argc, char** argv) {
         else if (a == "--no-aa") { msaaReq_ = 1; fxaaReq_ = false; }
         else if (a == "--help" || a == "-h") {
             std::cout << "ourverse [--stars N] [--galaxies N] [--density X] [--depth X] [--data DIR] [--size WxH] [--windowed]\n"
-                         "         [--goto NAME] [--look NAME] [--time YEARS_FROM_NOW] [--keys KEYS]\n"
+                         "         [--goto NAME] [--look NAME] [--time YEARS_FROM_NOW] [--keys KEYS] [--click X,Y[,go]]\n"
                          "         [--shot FILE.ppm] [--frames N] [--hidden] [--msaa 1|2|4|8] [--fxaa] [--no-aa]\n"
                          "         [--depth X] [--bloom STRENGTH] [--no-bloom] [--no-autoexp] [--no-vsync]\n"
                          "         [--glare round|cross|jwst|lens|eye|airy] [--zoom F] [--sunward]\n"
@@ -513,11 +514,71 @@ ObjRef App::pick(int x, int y) {
         best = ObjRef{}; best.kind = ObjRef::Star; best.sys = key;
         bestScore = bestSectorScore;
     }
+    // sector stars around the camera inside another galaxy
+    if (int lg = u_.localSectors.galaxy(); lg >= 0) {
+        const Galaxy& g = u_.galaxies[lg];
+        dvec3 c = u_.galaxyWorld(g);
+        dmat3 B = u_.galaxyBasis(g);
+        const auto& ls = u_.localSectors.stars();
+        int bi = -1; double bsc = 1e30;
+        for (size_t i = 0; i < ls.size(); ++i) {
+            dvec3 w = c + B * dvec3(ls[i].x, ls[i].y, ls[i].z);
+            vec2 p;
+            if (!view_.project(w, p) || glm::length(p - m) > 9) continue;
+            StarModel mdl; mdl.mass = ls[i].mass; mdl.birth0 = ls[i].birth0 * 1e9; mdl.tEnd = ls[i].tEnd * 1e9; mdl.regen = ls[i].regen > 0.5f;
+            StarState st = stellar::evolve(mdl, u_.time.cosmic, u_.flashDur);
+            if (st.L <= 0) continue;
+            double d = glm::length(w - view_.camWorld);
+            if (d > bands[(int)ls[i].band].radius) continue;
+            double mag = 4.74 - 2.5 * std::log10(st.L) + 5 * std::log10(std::max(d, 1e-12) / 10);
+            double b = std::pow(10.0, -0.4 * (mag - rs_.magLimit));
+            if (b < 0.05) continue;
+            double sc = glm::length(p - m) - 4.0 * std::log10(b);
+            if (sc < bsc) { bsc = sc; bi = (int)i; }
+        }
+        if (bi >= 0 && bsc < bestScore) {
+            uint64_t key = u_.localSectors.starKey(bi);
+            System& sys = u_.ensureSystem(key, u_.localSectors.describe(bi));
+            u_.generateBodies(sys);
+            best = ObjRef{}; best.kind = ObjRef::Star; best.sys = key;
+            bestScore = bsc;
+        }
+    }
+    // stars of other galaxies drawn this frame, judged by the brightness they were drawn with
+    int bestGal = -1, bestGalStar = -1; double bestGalScore = 1e30;
+    for (auto [gi, boost] : r_.galaxyStarDraws) {
+        const Galaxy& g = u_.galaxies[gi];
+        const auto& gs = u_.galaxyStars(gi);
+        dvec3 c = u_.galaxyWorld(g);
+        dmat3 B = u_.galaxyBasis(g);
+        for (size_t i = 0; i < gs.size(); ++i) {
+            dvec3 w = c + B * dvec3(gs[i].x, gs[i].y, gs[i].z);
+            vec2 p;
+            if (!view_.project(w, p) || glm::length(p - m) > 9) continue;
+            StarModel mdl; mdl.mass = gs[i].mass; mdl.birth0 = gs[i].birth0 * 1e9; mdl.tEnd = gs[i].tEnd * 1e9; mdl.regen = gs[i].regen > 0.5f;
+            StarState st = stellar::evolve(mdl, u_.time.cosmic, u_.flashDur);
+            if (st.L <= 0) continue;
+            double d = glm::length(w - view_.camWorld);
+            double mag = 4.74 - 2.5 * std::log10(st.L * boost) + 5 * std::log10(std::max(d, 1e-12) / 10);
+            double b = std::pow(10.0, -0.4 * (mag - rs_.magLimit));
+            if (b < 0.05) continue;
+            double sc = glm::length(p - m) - 4.0 * std::log10(b);
+            if (sc < bestGalScore) { bestGalScore = sc; bestGal = gi; bestGalStar = (int)i; }
+        }
+    }
+    if (bestGal >= 0 && bestGalScore < bestScore) {
+        uint64_t key = Universe::galaxyStarKey(bestGal, bestGalStar);
+        System& sys = u_.ensureSystem(key, u_.describeGalaxyStar(bestGal, bestGalStar));
+        u_.generateBodies(sys);
+        best = ObjRef{}; best.kind = ObjRef::Star; best.sys = key;
+        bestScore = bestGalScore;
+    }
     for (size_t i = 0; i < u_.galaxies.size(); ++i) {
         float gpx, gbr;
         r_.galaxyScreen(u_, view_, i, gpx, gbr);
         if (gbr <= 0 || (gbr < 0.02f && gpx < 4)) continue;
         if (i == 0 && glm::length(view_.camWorld) < 30000) continue;   // inside the Milky Way
+        if ((int)i == bestGal) continue;                               // a star of it is under the cursor
         ObjRef r; r.kind = ObjRef::Galaxy; r.idx = (int)i;
         consider(r, u_.galaxyWorld(u_.galaxies[i]), gpx * 0.6, gbr * 0.01);
     }
@@ -544,11 +605,63 @@ void App::updateActiveSystems() {
         if (d < bestS) { bestS = d; bestSi = (int)i; }
     }
     refDist_ = std::min(best, bestS);
+    // inside another galaxy whose stars are drawn: local sector stars around the camera, as here
+    {
+        int lg = -1; double lgd = 1e300;
+        for (auto [gi, boost] : r_.galaxyStarDraws) {
+            const Galaxy& g = u_.galaxies[gi];
+            double d = glm::length(cw - u_.galaxyWorld(g));
+            if (d < 1.5 * g.radius && d < lgd) { lg = gi; lgd = d; }
+        }
+        if (lg != u_.localSectors.galaxy()) { u_.setLocalGalaxy(lg); r_.localSectorsChanged(); }
+    }
+    int bestLi = -1; double bestL = 1e300;
+    if (int lg = u_.localSectors.galaxy(); lg >= 0) {
+        const Galaxy& g = u_.galaxies[lg];
+        dvec3 local = glm::transpose(u_.galaxyBasis(g)) * (cw - u_.galaxyWorld(g));
+        if (u_.localSectors.update(local)) r_.localSectorsChanged();
+        const auto& ls = u_.localSectors.stars();
+        for (size_t i = 0; i < ls.size(); ++i) {
+            double d = glm::length(dvec3(ls[i].x, ls[i].y, ls[i].z) - local);
+            if (d < bestL) { bestL = d; bestLi = (int)i; }
+        }
+        refDist_ = std::min(refDist_, bestL);
+    }
+    bool inOther = false;
+    for (auto [gi, boost] : r_.galaxyStarDraws) {
+        const Galaxy& g = u_.galaxies[gi];
+        dvec3 c = u_.galaxyWorld(g);
+        if (glm::length(cw - c) > 2.0 * g.radius) continue;
+        inOther = true;
+        dvec3 local = glm::transpose(u_.galaxyBasis(g)) * (cw - c);
+        // A full scan of up to 1.5 million stars only when the camera has moved a fair part of the
+        // last nearest distance; in between, that distance minus the movement is a safe bound.
+        NearStar& ns = nearStar_[gi];
+        const auto& stars = u_.galaxyStars(gi);
+        double moved = glm::length(local - ns.at);
+        if (ns.count != stars.size() || moved > 0.25 * ns.dist) {
+            vec3 lf(local);
+            float dmin2 = 1e30f;
+            for (const ProcStar& p : stars) {
+                vec3 d = vec3(p.x, p.y, p.z) - lf;
+                dmin2 = std::min(dmin2, glm::dot(d, d));
+            }
+            ns = {local, (double)std::sqrt(dmin2), stars.size()};
+            moved = 0;
+        }
+        refDist_ = std::min(refDist_, std::max(ns.dist - moved, ns.dist * 0.5));
+    }
     const double activeR = 0.3;
     if (bestI >= 0 && best < activeR) active_.push_back(u_.systemForCatalog(bestI).key);
     if (bestSi >= 0 && bestS < activeR) {
         uint64_t key = u_.sectors.starKey(bestSi);
         System& s = u_.ensureSystem(key, u_.sectors.describe(bestSi));
+        u_.generateBodies(s);
+        active_.push_back(key);
+    }
+    if (bestLi >= 0 && bestL < activeR) {
+        uint64_t key = u_.localSectors.starKey(bestLi);
+        System& s = u_.ensureSystem(key, u_.localSectors.describe(bestLi));
         u_.generateBodies(s);
         active_.push_back(key);
     }
@@ -571,7 +684,7 @@ void App::updateActiveSystems() {
     }
     if (cam_.anchor.kind == ObjRef::Galaxy) refDist_ = std::max(refDist_, glm::length(cam_.offset) * 0.5);
     double dGC = glm::length(cw);
-    if (dGC > 25000) refDist_ = std::max(refDist_, dGC * 0.3);
+    if (dGC > 25000 && !inOther) refDist_ = std::max(refDist_, dGC * 0.3);
 }
 
 void App::update(double dt) {
@@ -790,6 +903,7 @@ void App::drawInfo() {
         StarState st = u_.starState(s->star);
         bool real = s->star.catalogIdx >= 0;
         L.push_back(real ? "Star (catalogue data)" : "Star (procedurally generated)");
+        if (s->star.galaxy >= 0) L.push_back("In " + u_.galaxies[s->star.galaxy].name);
         if (!s->star.spectral.empty()) L.push_back("Spectral type: " + s->star.spectral + (real ? " (today)" : ""));
         L.push_back(std::string("Phase: ") + phaseName(st.phase));
         if (st.phase != Phase::Unborn) {
@@ -967,6 +1081,17 @@ void App::run() {
         rs_.dt = (float)dt;
         buildView();
         r_.render(u_, view_, rs_, active_);
+        if (!clickArg_.empty() && frame_ == 10) {   // --click X,Y[,go]: scripted click (testing)
+            int cx = 0, cy = 0;
+            if (std::sscanf(clickArg_.c_str(), "%d,%d", &cx, &cy) == 2) {
+                ObjRef r = pick(cx, cy);
+                std::printf("click %d,%d: %s", cx, cy, r.valid() ? u_.objectName(r).c_str() : "(nothing)");
+                if (System* s = r.kind == ObjRef::Star ? u_.system(r.sys) : nullptr) std::printf(" (%.2f Msun, %zu bodies)", s->star.model.mass, s->bodies.size());
+                std::printf("\n");
+                std::fflush(stdout);
+                if (r.valid()) { select(r); if (clickArg_.find(",go") != std::string::npos) gotoObject(r); }
+            }
+        }
         drawUI();
         if (!shotPath_.empty() && ++frame_ >= shotFrames_) {
             if (series_ > 0) {   // --series N: N consecutive frames, path_000.ppm ...

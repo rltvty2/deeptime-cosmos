@@ -124,6 +124,7 @@ bool Renderer::init(int w, int h) {
     };
     mkStarVao(sampleVao_, sampleVbo_);
     mkStarVao(sectorVao_, sectorVbo_);
+    mkStarVao(localVao_, localVbo_);
     mkStarVao(directVao_, directVbo_);
     // galaxy points: rel(3) + colour/lum(4)
     glGenVertexArrays(1, &galPtVao_); glGenBuffers(1, &galPtVbo_);
@@ -527,72 +528,16 @@ void Renderer::drawGalaxies(Universe& u, const ViewInfo& v, const RenderSettings
 
 // Shape of a galaxy for the volume shader. The Milky Way uses the exact model its procedural stars
 // come from; others are drawn from their type and seed, and well-known galaxies get their traits.
-static GalaxyShape galaxyShape(const Galaxy& g, int idx, double mwMerge) {
-    GalaxyShape p;
-    if (idx == 0) {   // the Milky Way (keep in sync with galaxymodel.h)
-        p.arms = 4; p.pitch = 0.20944f; p.phase = (float)(U::PI - U::PI / 8); p.r0 = 8.178f; p.sharp = 3; p.ragged = 0;
-        p.innerHole = 1; p.bulge = 1.5f; p.bulgeR = 0.45f; p.bulgeQ = 1; p.bar = 2.2f; p.barAngle = 2.67f; p.barLen = 1.6f;
-        p.dust = 1; p.hii = 0.5f; p.morph = (float)mwMerge; p.ellQ = 0.714f;
-        return p;
-    }
-    Rng r(g.seed ^ 0x6A1A);
-    p.phase = (float)r.uniform(0, 2 * U::PI);
-    p.barAngle = (float)r.uniform(0, U::PI);
-    if (g.type == 0 || g.type == 1) {                       // spirals: Sa (tight, big bulge) .. Sc (open)
-        double u = r.uniform();
-        p.arms = u < 0.55 ? 2.0f : (u < 0.8 ? 3.0f : 4.0f);
-        float open = (float)r.uniform();
-        p.pitch = 0.17f + 0.25f * open;
-        p.bulge = 2.2f - 1.6f * open; p.bulgeR = (float)r.uniform(0.45, 0.7);
-        p.ragged = (float)r.uniform(0.1, 0.7); p.sharp = (float)r.uniform(2.5, 3.5);
-        p.dust = (float)r.uniform(0.7, 1.3); p.hii = (float)r.uniform(0.4, 1.0);
-        if (g.type == 1) { p.bar = (float)r.uniform(1.5, 2.8); p.barLen = (float)r.uniform(1.2, 2.0); p.innerHole = 1; p.arms = 2; }
-    } else if (g.type == 3) {                               // lenticular: disc and bulge, no arms
-        p.arms = 0; p.bulge = 2.5f; p.bulgeR = 0.6f; p.dust = 0.25f; p.hii = 0; p.ragged = 0;
-    } else if (g.type == 2 || g.type == 5) {                // ellipticals and dwarf spheroidals
-        p.morph = 1; p.ellQ = (float)r.uniform(0.55, 0.95); p.hii = 0; p.dust = 0;
-    } else {                                                // irregulars
-        p.irregular = 1; p.arms = 0; p.hii = 1.2f; p.dust = 0.3f;
-    }
-    auto has = [&](const char* k) { return g.name.find(k) != std::string::npos; };
-    if (has("Whirlpool")) { p.arms = 2; p.pitch = 0.33f; p.ragged = 0.12f; p.dust = 1.5f; p.hii = 1.5f; p.bulge = 1.4f; p.sharp = 4.0f; }
-    if (has("(M101)")) { p.arms = 4; p.pitch = 0.45f; p.ragged = 0.55f; p.bulge = 0.4f; p.hii = 1.4f; }
-    if (has("Sombrero")) { p.arms = 0; p.ragged = 0.3f; p.bulge = 3.5f; p.bulgeR = 1.3f; p.bulgeQ = 0.75f;   // continuous dust disc
-                           p.dust = 8.0f; p.diskH = 3.0f; p.diskZ = 0.2f; p.innerHole = 1; p.hii = 0.1f; }
-    if (has("Andromeda")) { p.arms = 2; p.pitch = 0.13f; p.ragged = 0.35f; p.bulge = 2.0f; p.bulgeR = 0.55f; p.dust = 1.3f; p.hii = 0.6f; }
-    if (has("Triangulum")) { p.arms = 2; p.pitch = 0.5f; p.ragged = 0.5f; p.bulge = 0.3f; p.hii = 2.0f; }
-    if (has("Bode")) { p.arms = 2; p.pitch = 0.24f; p.ragged = 0.15f; p.bulge = 2.2f; }
-    if (has("(M83)")) { p.arms = 2; p.pitch = 0.35f; p.bar = 2.2f; p.innerHole = 1; }
-    if (has("NGC 1300")) { p.arms = 2; p.pitch = 0.3f; p.ragged = 0.1f; p.bar = 3.0f; p.barLen = 2.4f; p.innerHole = 1; }
-    if (has("NGC 1365")) { p.arms = 2; p.bar = 2.6f; p.barLen = 2.6f; p.innerHole = 1; }
-    if (has("Black Eye")) { p.dust = 3.0f; p.bulge = 1.8f; }
-    if (has("Needle")) { p.arms = 2; p.pitch = 0.2f; p.bulge = 1.2f; p.dust = 1.6f; }
-    if (has("Cigar")) { p.irregular = 1; p.arms = 0; p.dust = 2.0f; p.hii = 2.0f; }
-    if (has("Large Magellanic")) { p.irregular = 1; p.bar = 1.5f; p.barLen = 1.8f; p.hii = 1.6f; }
-    return p;
-}
-
 Renderer::GalaxyStars& Renderer::galaxyStars(Universe& u, int gi) {
-    for (auto& gs : galStars_) if (gs.idx == gi) { gs.lastFrame = frameNo_; return gs; }
-    // keep at most six galaxies' stars; replace the one unused the longest
+    const std::vector<ProcStar>& buf = u.galaxyStars(gi);
     GalaxyStars* slot = nullptr;
-    if (galStars_.size() < 6) { galStars_.emplace_back(); slot = &galStars_.back(); }
-    else {
+    for (auto& gs : galStars_) if (gs.idx == gi) slot = &gs;
+    if (slot && slot->count == (int)buf.size()) { slot->lastFrame = frameNo_; return *slot; }
+    // keep at most six galaxies' stars; replace the one unused the longest
+    if (!slot && galStars_.size() < 6) { galStars_.emplace_back(); slot = &galStars_.back(); }
+    else if (!slot) {
         slot = &galStars_[0];
         for (auto& gs : galStars_) if (gs.lastFrame < slot->lastFrame) slot = &gs;
-    }
-    const Galaxy& g = u.galaxies[gi];
-    GalaxyShape shape = galaxyShape(g, gi, u.milkyWayMergeFactor());
-    const double scale = g.radius / 15000.0;
-    const int N = (int)clampd(g.lum / 5e10 * 80000.0, 15000.0, 100000.0);
-    std::vector<ProcStar> buf;
-    buf.reserve(N);
-    Rng r(g.seed ^ 0x57A25EEDull);
-    for (int k = 0; k < N; ++k) {
-        mw::SampledStar st = mw::sampleShapedStar(r, shape, g.tForm, u.tJ2000);
-        dvec3 p = st.pos * scale;                       // galaxy-local pc
-        buf.push_back({(float)p.x, (float)p.y, (float)p.z, (float)st.mass, (float)(st.birth0 / 1e9),
-                       (float)(st.tEnd / 1e9), -1.0f, st.regen ? 1.0f : 0.0f});
     }
     if (!slot->vao) {
         glGenVertexArrays(1, &slot->vao);
@@ -612,17 +557,21 @@ Renderer::GalaxyStars& Renderer::galaxyStars(Universe& u, int gi) {
 }
 
 void Renderer::drawGalaxyStars(Universe& u, const ViewInfo& v, const RenderSettings& s, const std::vector<std::pair<int, float>>& volumes) {
+    galaxyStarDraws.clear();
     if (volumes.empty()) return;
     // the star program still holds this frame's settings from drawStars (time, flashes, limits)
     starSh_.use();
     starSh_.set("uProcedural", 1);
     starSh_.set("uExtinction", 0.0f);      // the Milky Way's dust model does not apply out there
-    starSh_.set("uSelPos", vec3(1e30f));
+    const StarDesc* sel = nullptr;
+    if (s.selected.kind == ObjRef::Star || s.selected.kind == ObjRef::Body)
+        if (System* sys = u.system(s.selected.sys); sys && sys->star.galaxy >= 0) sel = &sys->star;
     for (auto& [gi, fade] : volumes) {
         const Galaxy& g = u.galaxies[gi];
         double bright = u.galaxyBrightness(g);
         if (fade <= 0.0f || bright < 0.003) continue;
         GalaxyStars& gs = galaxyStars(u, gi);
+        if (gs.count == 0) continue;                   // still being generated
         const double scale = g.radius / 15000.0;
         dmat3 B(g.major, glm::normalize(glm::cross(g.normal, g.major)), g.normal);
         dvec3 local = glm::transpose(B) * (v.camWorld - u.galaxyWorld(g));   // camera in galaxy pc
@@ -635,9 +584,24 @@ void Renderer::drawGalaxyStars(Universe& u, const ViewInfo& v, const RenderSetti
         double dIn = glm::length(local) / (12000.0 * scale);
         double boost = std::max(1.0, dIn * dIn * 120000.0 / std::max(gs.count, 1)) * fade * std::min(bright, 1.5);
         starSh_.set("uLumBoost", (float)boost);
-        starSh_.set("uFadeNear", 1e-3f);
+        const bool isLocal = u.localSectors.galaxy() == gi;
+        // with sector stars around the camera, the sample gives way to them nearby (as in the Milky Way)
+        starSh_.set("uFadeNear", isLocal ? 650.0f * (float)std::min(1.0, scale) : 1e-3f);
+        starSh_.set("uSelPos", sel && sel->galaxy == gi ? vec3(sel->localPos) : vec3(1e30f));
+        galaxyStarDraws.push_back({gi, boost});
         glBindVertexArray(gs.vao);
         glDrawArrays(GL_POINTS, 0, gs.count);
+        if (isLocal) {
+            if (localDirty_) {
+                const auto& st = u.localSectors.stars();
+                glBindBuffer(GL_ARRAY_BUFFER, localVbo_);
+                glBufferData(GL_ARRAY_BUFFER, st.size() * sizeof(ProcStar), st.data(), GL_DYNAMIC_DRAW);
+                localCount_ = (int)st.size();
+                localDirty_ = false;
+            }
+            starSh_.set("uLumBoost", 1.0f);
+            if (localCount_ > 0) { glBindVertexArray(localVao_); glDrawArrays(GL_POINTS, 0, localCount_); }
+        }
     }
     starSh_.set("uExtinction", 8.0f);
 }
@@ -681,7 +645,7 @@ void Renderer::drawGlow(Universe& u, const ViewInfo& v, const RenderSettings& s,
     glClear(GL_COLOR_BUFFER_BIT);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
-    GalaxyShape p = galaxyShape(g, gi, u.milkyWayMergeFactor());
+    GalaxyShape p = u.galaxyShape(gi);
     glowSh_.use();
     glowSh_.set("uDepth", 0.0f);
     glowSh_.set("uCam", vec3(local));
@@ -786,7 +750,7 @@ void Renderer::drawStars(Universe& u, const ViewInfo& v, const RenderSettings& s
     starSh_.set("uSNFraction", (float)std::min(1.0, 8000.0 / u.flashDur));
     vec3 selPos(1e30f);
     if (s.selected.kind == ObjRef::Star)
-        if (System* ss = u.system(s.selected.sys); ss && ss->star.catalogIdx < 0) selPos = vec3(ss->star.corotPos);
+        if (System* ss = u.system(s.selected.sys); ss && ss->star.catalogIdx < 0 && ss->star.galaxy < 0) selPos = vec3(ss->star.corotPos);
     starSh_.set("uSelPos", selPos);
     starSh_.set("uMagLimit", s.magLimit);
     starSh_.set("uPointScale", 1.0f);

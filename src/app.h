@@ -78,7 +78,9 @@ private:
     void jumpTo(double cosmicT, const char* what);
     void toast(const std::string& s) { toast_ = s; toastT_ = 3.0; }
     // scripted runs (screenshots / testing)
-    std::string shotPath_, gotoName_, startKeys_, lookName_;
+    std::string shotPath_, gotoName_, startKeys_, lookName_, clickArg_;
+    struct NearStar { dvec3 at{1e30}; double dist = 0; size_t count = 0; };   // nearest star of another galaxy
+    std::unordered_map<int, NearStar> nearStar_;
     int shotFrames_ = 40, frame_ = 0;
     bool hidden_ = false, hasStartTime_ = false;
     int msaaReq_ = 4;
