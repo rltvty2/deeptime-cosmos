@@ -202,6 +202,11 @@ their inner edges that absorb the light behind them, so edge-on discs show their
 Ellipticals are smooth flattened volumes and irregulars clumpy ones. Well-known galaxies get
 their known traits (M51's two grand-design arms, M101's many arms, M33's flocculent disc, the
 Sombrero's huge bulge and dust lane, the strong bars of NGC 1300 and NGC 1365, ...).
+Each of these galaxies also gets its own procedural stars, 15,000–100,000 depending on its
+luminosity. They are generated when it first appears as a volume (the six most recently seen
+are cached) and sampled from the same shape: young massive stars on the arms and in the
+clumps of irregulars, old ones in the bulge, bar and ellipticals. They live, die and go
+supernova with the same evolution as Milky Way stars, but cannot be selected or visited.
 
 Galaxies in the Hubble flow live in a static GPU buffer; their expansion, formation, fading
 and colour are evaluated in the vertex shader each frame. The CPU only handles the Local

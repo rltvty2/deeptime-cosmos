@@ -60,6 +60,12 @@ private:
     Framebuffer hdr_, glow_, ldr_;
     Shader toneMSSh_, fxaaSh_, downSh_, upSh_, lumSh_, adaptSh_, atmSh_, cloudSh_, auroraSh_, coronaSh_;
     void drawCoronas(Universe& u, const ViewInfo& v, const std::vector<uint64_t>& active);
+    // Resolved stars of other galaxies (those currently drawn as volumes), generated on demand.
+    struct GalaxyStars { int idx = -1; GLuint vao = 0, vbo = 0; int count = 0; long lastFrame = 0; };
+    std::vector<GalaxyStars> galStars_;
+    long frameNo_ = 0;
+    GalaxyStars& galaxyStars(Universe& u, int gi);
+    void drawGalaxyStars(Universe& u, const ViewInfo& v, const RenderSettings& s, const std::vector<std::pair<int, float>>& volumes);
     vec3 cloudSeed_{0};
     TextureCache tex_;
     struct BodyTextures { GLuint day = 0, night = 0, ring = 0, spec = 0, norm = 0; bool earth = false; };

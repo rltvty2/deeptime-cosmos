@@ -215,12 +215,13 @@ void Renderer::render(Universe& u, const ViewInfo& v, const RenderSettings& s, c
     glBlendFunc(GL_ONE, GL_ONE);
     if (!(dbg & 2)) drawBackground(u, v);
     std::vector<std::pair<int, float>> volumes;
+    ++frameNo_;
     if (s.showGalaxies && !(dbg & 4)) drawGalaxies(u, v, s, volumes);
     if (s.showGlow && !(dbg & 8)) {
         drawGlow(u, v, s, 0);
         for (auto& [gi, fade] : volumes) drawGlow(u, v, s, gi, fade);
     }
-    if (!(dbg & 16)) drawStars(u, v, s, active);
+    if (!(dbg & 16)) { drawStars(u, v, s, active); drawGalaxyStars(u, v, s, volumes); }
     drawCoronas(u, v, active);
 
     // 3. rings, orbits, belts (alpha blended)
@@ -526,13 +527,6 @@ void Renderer::drawGalaxies(Universe& u, const ViewInfo& v, const RenderSettings
 
 // Shape of a galaxy for the volume shader. The Milky Way uses the exact model its procedural stars
 // come from; others are drawn from their type and seed, and well-known galaxies get their traits.
-struct GalaxyShape {
-    float arms = 2, pitch = 0.25f, phase = 0, r0 = 8.0f, sharp = 3, ragged = 0.3f;
-    float diskH = 2.6f, diskZ = 0.3f, innerHole = 0.3f;
-    float bulge = 1.2f, bulgeR = 0.5f, bulgeQ = 0.8f;
-    float bar = 0, barAngle = 0, barLen = 1.6f;
-    float dust = 1, hii = 0.7f, morph = 0, ellQ = 0.7f, irregular = 0;
-};
 static GalaxyShape galaxyShape(const Galaxy& g, int idx, double mwMerge) {
     GalaxyShape p;
     if (idx == 0) {   // the Milky Way (keep in sync with galaxymodel.h)
@@ -576,6 +570,76 @@ static GalaxyShape galaxyShape(const Galaxy& g, int idx, double mwMerge) {
     if (has("Cigar")) { p.irregular = 1; p.arms = 0; p.dust = 2.0f; p.hii = 2.0f; }
     if (has("Large Magellanic")) { p.irregular = 1; p.bar = 1.5f; p.barLen = 1.8f; p.hii = 1.6f; }
     return p;
+}
+
+Renderer::GalaxyStars& Renderer::galaxyStars(Universe& u, int gi) {
+    for (auto& gs : galStars_) if (gs.idx == gi) { gs.lastFrame = frameNo_; return gs; }
+    // keep at most six galaxies' stars; replace the one unused the longest
+    GalaxyStars* slot = nullptr;
+    if (galStars_.size() < 6) { galStars_.emplace_back(); slot = &galStars_.back(); }
+    else {
+        slot = &galStars_[0];
+        for (auto& gs : galStars_) if (gs.lastFrame < slot->lastFrame) slot = &gs;
+    }
+    const Galaxy& g = u.galaxies[gi];
+    GalaxyShape shape = galaxyShape(g, gi, u.milkyWayMergeFactor());
+    const double scale = g.radius / 15000.0;
+    const int N = (int)clampd(g.lum / 5e10 * 80000.0, 15000.0, 100000.0);
+    std::vector<ProcStar> buf;
+    buf.reserve(N);
+    Rng r(g.seed ^ 0x57A25EEDull);
+    for (int k = 0; k < N; ++k) {
+        mw::SampledStar st = mw::sampleShapedStar(r, shape, g.tForm, u.tJ2000);
+        dvec3 p = st.pos * scale;                       // galaxy-local pc
+        buf.push_back({(float)p.x, (float)p.y, (float)p.z, (float)st.mass, (float)(st.birth0 / 1e9),
+                       (float)(st.tEnd / 1e9), -1.0f, st.regen ? 1.0f : 0.0f});
+    }
+    if (!slot->vao) {
+        glGenVertexArrays(1, &slot->vao);
+        glGenBuffers(1, &slot->vbo);
+        glBindVertexArray(slot->vao);
+        glBindBuffer(GL_ARRAY_BUFFER, slot->vbo);
+        glEnableVertexAttribArray(0); glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 32, (void*)0);
+        glEnableVertexAttribArray(1); glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, 32, (void*)12);
+        glEnableVertexAttribArray(2); glVertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, 32, (void*)28);
+    }
+    glBindBuffer(GL_ARRAY_BUFFER, slot->vbo);
+    glBufferData(GL_ARRAY_BUFFER, buf.size() * sizeof(ProcStar), buf.data(), GL_STATIC_DRAW);
+    slot->idx = gi;
+    slot->count = (int)buf.size();
+    slot->lastFrame = frameNo_;
+    return *slot;
+}
+
+void Renderer::drawGalaxyStars(Universe& u, const ViewInfo& v, const RenderSettings& s, const std::vector<std::pair<int, float>>& volumes) {
+    if (volumes.empty()) return;
+    // the star program still holds this frame's settings from drawStars (time, flashes, limits)
+    starSh_.use();
+    starSh_.set("uProcedural", 1);
+    starSh_.set("uExtinction", 0.0f);      // the Milky Way's dust model does not apply out there
+    starSh_.set("uSelPos", vec3(1e30f));
+    for (auto& [gi, fade] : volumes) {
+        const Galaxy& g = u.galaxies[gi];
+        double bright = u.galaxyBrightness(g);
+        if (fade <= 0.0f || bright < 0.003) continue;
+        GalaxyStars& gs = galaxyStars(u, gi);
+        const double scale = g.radius / 15000.0;
+        dmat3 B(g.major, glm::normalize(glm::cross(g.normal, g.major)), g.normal);
+        dvec3 local = glm::transpose(B) * (v.camWorld - u.galaxyWorld(g));   // camera in galaxy pc
+        vec3 hi(local), lo(local - dvec3(hi));
+        starSh_.set("uCamHi", hi);
+        starSh_.set("uCamLo", lo);
+        starSh_.set("uRot", mat3(B));
+        // As for the Milky Way's sample: seen from outside, the sample stands in for the whole
+        // galaxy, so its brightness is kept independent of distance and of the sample size.
+        double dIn = glm::length(local) / (12000.0 * scale);
+        double boost = std::max(1.0, dIn * dIn * 120000.0 / std::max(gs.count, 1)) * fade * std::min(bright, 1.5);
+        starSh_.set("uLumBoost", (float)boost);
+        starSh_.set("uFadeNear", 1e-3f);
+        glBindVertexArray(gs.vao);
+        glDrawArrays(GL_POINTS, 0, gs.count);
+    }
+    starSh_.set("uExtinction", 8.0f);
 }
 
 void Renderer::drawGlow(Universe& u, const ViewInfo& v, const RenderSettings& s, int gi, float fade) {
