@@ -1033,16 +1033,18 @@ void main() {
         float tan2 = (1.0 - ch * ch) / (ch * ch);
         float slope = exp(-tan2 / sig2) / (3.14159265 * sig2 * ch * ch * ch * ch);
         float vh = max(dot(V, Hh), 0.0);
-        float F = 0.02 + 0.98 * pow(1.0 - vh, 5.0);
+        // pow() of a negative base is NaN on the GPU, and a dot product of unit vectors can round
+        // to just over 1: clamp, or a single NaN pixel blooms into a bright flash.
+        float F = 0.02 + 0.98 * pow(clamp(1.0 - vh, 0.0, 1.0), 5.0);
         float glint = F * slope / (4.0 * max(ndv, 0.05)) * max(ndl, 0.0);
         col += uLightCol * sh * vec3(1.0, 0.96, 0.88) * glint * 4.5 * wet * sunUp;
-        float Fv = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
+        float Fv = 0.02 + 0.98 * pow(clamp(1.0 - ndv, 0.0, 1.0), 5.0);
         col += uLightCol * sh * vec3(0.32, 0.45, 0.62) * Fv * 0.55 * wet * sunUp;
     } else {
         col += uLightCol * sh * spec * pow(max(dot(N, Hh), 0.0), 60.0) * 0.6 * step(0.0, ndl);
     }
     if (uHasAtm > 0.5) {
-        float fres = pow(1.0 - max(dot(N, V), 0.0), 3.0);
+        float fres = pow(clamp(1.0 - dot(N, V), 0.0, 1.0), 3.0);
         col += uAtm * uLightCol * fres * smoothstep(-0.3, 0.4, ndl) * 0.9 * sh;
     }
     col += emit;
@@ -1195,7 +1197,7 @@ void main() {
     float r = length(vUV);
     if (r > 1.0) discard;
     float x = max(r - uDiskFrac, 0.0) / max(1.0 - uDiskFrac, 1e-3);
-    float glow = 0.60 * pow(1.0 - x, 2.7) + 0.44 * exp(-x * 3.3);
+    float glow = 0.60 * pow(clamp(1.0 - x, 0.0, 1.0), 2.7) + 0.44 * exp(-x * 3.3);
     float ang = atan(vUV.y, vUV.x);
     // Rays: about a third of apsides' strength and broader (lower powers), so the glow reads as
     // a soft, slightly streaked halo rather than a spiky starburst.
@@ -1228,7 +1230,7 @@ void main() {
     float lit = max(ndl, 0.0) * wrap;
     // a cloud seen edge-on is optically thicker: the deck reads as a layer above the limb
     vec3 V = normalize(-vRel);
-    float edge = 1.0 + 1.6 * pow(1.0 - max(dot(n, V), 0.0), 3.0);
+    float edge = 1.0 + 1.6 * pow(clamp(1.0 - dot(n, V), 0.0, 1.0), 3.0);
     frag = vec4(vec3(1.0, 0.99, 0.98) * uLightCol * lit, clamp(c * 0.90 * edge, 0.0, 1.0));
 }
 )";
@@ -1254,6 +1256,9 @@ uniform vec3 uSunDir;
 uniform mat3 uToBody;           // world -> Earth-fixed
 uniform float uTime, uIntensity, uInside;
 const int SAMPLES = 20;
+// Gaussian in (x - m) / w. GLSL leaves pow() undefined for a negative base (NaN on some drivers,
+// and one NaN pixel blooms into a flash), so square explicitly.
+float gauss(float x, float m, float w) { float u = (x - m) / w; return exp(-u * u); }
 const vec3 MAG_AXIS = vec3(0.0481, -0.1543, 0.9869);   // geomagnetic north, Deeptime Cosmos body frame
 vec2 sph(vec3 o, vec3 d, float R) {
     float b = dot(o, d), c = dot(o, o) - R * R, h = b * b - c;
@@ -1285,7 +1290,8 @@ void main() {
         vec3 dirB = uToBody * dirW;
         float c = dot(dirB, MAG_AXIS);
         float colat = degrees(acos(clamp(abs(c), 0.0, 1.0)));   // 0 at the pole
-        float mlon = atan(dot(dirB, e2), dot(dirB, e1));
+        float ma = dot(dirB, e2), mb = dot(dirB, e1);
+        float mlon = abs(ma) + abs(mb) > 1e-6 ? atan(ma, mb) : 0.0;   // atan(0, 0) is undefined
         float t = uTime;
         float curtain = 0.55 + 0.17 * sin(mlon *  6.0 + t * 0.21)
                              + 0.13 * sin(mlon * 11.0 - t * 0.13)
@@ -1294,10 +1300,10 @@ void main() {
                              + 0.06 * sin(mlon * 47.0 + t * 0.031);
         curtain = clamp(curtain, 0.0, 1.2);
         float wob = 1.5 * sin(mlon * 3.0 + t * 0.05) + 0.7 * sin(mlon * 5.0 - t * 0.03);
-        float oval = exp(-pow((colat - (21.0 + wob)) / 2.4, 2.0));
-        float violet = exp(-pow((altKm -  96.0) / 16.0, 2.0));   // N2+, ~95 km
-        float green  = exp(-pow((altKm - 120.0) / 42.0, 2.0));   // O 557.7 nm
-        float red    = exp(-pow((altKm - 265.0) / 75.0, 2.0));   // O 630 nm
+        float oval   = gauss(colat, 21.0 + wob, 2.4);
+        float violet = gauss(altKm,  96.0, 16.0);   // N2+, ~95 km
+        float green  = gauss(altKm, 120.0, 42.0);   // O 557.7 nm
+        float red    = gauss(altKm, 265.0, 75.0);   // O 630 nm
         vec3 col = vec3(0.22, 1.00, 0.52) * green + vec3(1.00, 0.14, 0.28) * red * 0.09
                  + vec3(0.45, 0.35, 1.00) * violet * 0.05;
         float night = smoothstep(0.18, -0.12, dot(dirW, uSunDir));
@@ -1307,7 +1313,8 @@ void main() {
     // grazing rays cross far more air: roll off on luminance so the limb keeps its green
     float pk = max(max(outCol.r, outCol.g), outCol.b);
     outCol /= (1.0 + 0.85 * pk);
-    if (dot(outCol, vec3(1.0)) < 0.002) discard;
+    float sum = dot(outCol, vec3(1.0));
+    if (!(sum >= 0.002)) discard;   // also drops NaN
     frag = vec4(outCol, 1.0);
 }
 )";
