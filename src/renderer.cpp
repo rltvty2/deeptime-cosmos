@@ -579,9 +579,13 @@ void Renderer::drawGalaxyStars(Universe& u, const ViewInfo& v, const RenderSetti
         starSh_.set("uCamHi", hi);
         starSh_.set("uCamLo", lo);
         starSh_.set("uRot", mat3(B));
-        // As for the Milky Way's sample: seen from outside, the sample stands in for the whole
-        // galaxy, so its brightness is kept independent of distance and of the sample size.
-        double dIn = glm::length(local) / (12000.0 * scale);
+        // The sample stars add sparkle at their own luminosity; the galaxy's light as a whole comes
+        // from its glow volume. (They used to be boosted by the square of the distance, as the Milky
+        // Way's sample is seen from outside, which kept them as bright from afar as from close by:
+        // the Magellanic Clouds, seen from the Sun, became saturated white blobs ~160x too bright.
+        // The Milky Way fades its boosted sample out once small on screen; these are not, so the
+        // boost stops at the galaxy's edge.)
+        double dIn = std::min(glm::length(local) / (12000.0 * scale), 1.0);
         double boost = std::max(1.0, dIn * dIn * 120000.0 / std::max(gs.count, 1)) * fade * std::min(bright, 1.5);
         starSh_.set("uLumBoost", (float)boost);
         const bool isLocal = u.localSectors.galaxy() == gi;
